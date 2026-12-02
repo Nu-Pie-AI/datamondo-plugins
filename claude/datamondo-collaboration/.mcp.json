@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "datamondo-shared-chat": {
+      "command": "py",
+      "args": [
+        "-3",
+        "-B",
+        "${CLAUDE_PLUGIN_ROOT}/datamondo_mcp.py"
+      ]
+    }
+  }
+}

@@ -1,0 +1,5 @@
+keyring>=25.6,<26
+mcp>=1.14,<2
+# Only QtCore, QtGui, QtWidgets and QtSvg are used; Essentials has all four
+# without the ~600 MB of WebEngine/QML add-ons in the full PySide6 package.
+PySide6-Essentials>=6.8,<7

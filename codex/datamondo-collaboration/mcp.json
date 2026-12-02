@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "datamondo-shared-chat": {
+      "type": "stdio",
+      "command": "py",
+      "args": ["-3", "-B", "-m", "dm_shared.mcp_server"],
+      "cwd": "${PLUGIN_ROOT}",
+      "env": { "PYTHONPATH": "${PLUGIN_ROOT}" }
+    }
+  }
+}

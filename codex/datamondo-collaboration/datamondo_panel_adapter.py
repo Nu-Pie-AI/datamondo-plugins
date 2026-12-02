@@ -1,0 +1,289 @@
+"""Connect the provided DataMondoPanel presentation to the authenticated client."""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QVBoxLayout, QWidget, QFrame
+
+from datamondo_panel import QSS, ChatSummary, DataMondoPanel, Message
+
+
+class _Choice:
+    def __init__(self, owner, kind):
+        self.owner, self.kind = owner, kind
+
+    def currentText(self):
+        return self.owner._workspace_value if self.kind == "workspace" else self.owner._project_value
+
+
+class _EnableFlag:
+    def setEnabled(self, _enabled):
+        pass
+
+
+class ChatWindow(DataMondoPanel):
+    send_requested = Signal(str)
+    new_chat_requested = Signal()
+    refresh_requested = Signal()
+    invite_requested = Signal()
+    sign_out_requested = Signal()
+    quit_requested = Signal()
+    google_sign_in_requested = Signal()
+    microsoft_sign_in_requested = Signal()
+    chat_selected = Signal(str)
+    workspace_changed = Signal(str)
+    project_changed = Signal(str)
+    reply_sync_toggled = Signal(bool)
+    codex_session_changed = Signal(str)
+    codex_sessions_refresh_requested = Signal()
+    assistant_session_changed = Signal(str, str)
+    assistant_sessions_refresh_requested = Signal(str)
+    assistant_sync_toggled = Signal(str, bool)
+    theme_toggle_requested = Signal()
+
+    def __init__(self, me="You", logo_path=""):
+        super().__init__()
+        self.me = me
+        self.theme = "light"
+        self.sidebar = self.chat_list.parentWidget()
+        self._workspace_names = []
+        self._project_names = []
+        self._workspace_value = ""
+        self._project_value = ""
+        self._chat_rows = []
+        self._chat_ids = {}
+        self._messages_data = []
+        self.workspace = _Choice(self, "workspace")
+        self.project = _Choice(self, "project")
+        self.codex_session = self.codex_combo
+        self.refresh_codex_sessions = _EnableFlag()
+
+        header = self.title.parentWidget()
+        self.status = QLabel("Up to date", header)
+        self.status.setObjectName("muted")
+        header.layout().insertWidget(2, self.status)
+
+        self.google_sign_in = QPushButton("Continue with Google", self.sidebar)
+        self.microsoft_sign_in = QPushButton("Continue with Microsoft", self.sidebar)
+        self.google_sign_in.clicked.connect(self.google_sign_in_requested)
+        self.microsoft_sign_in.clicked.connect(self.microsoft_sign_in_requested)
+        side_layout = self.sidebar.layout()
+        invite = next((w for w in self.sidebar.findChildren(QPushButton) if w.text().strip() == "Invite teammate"), None)
+        if invite is not None:
+            index = side_layout.indexOf(invite)
+            side_layout.insertWidget(index, self.google_sign_in)
+            side_layout.insertWidget(index + 1, self.microsoft_sign_in)
+        self.set_authenticated(False)
+
+        self._build_other_sync_controls()
+        self.contextClicked.connect(self._show_context_menu)
+        self.chatSelected.connect(self._route_chat_selected)
+        self.newChatRequested.connect(self.new_chat_requested)
+        self.refreshRequested.connect(self.refresh_requested)
+        self.retryRequested.connect(self.refresh_requested)
+        self.inviteRequested.connect(self.invite_requested)
+        self.signOutRequested.connect(self.sign_out_requested)
+        self.sendRequested.connect(self.send_requested)
+        self.codexTargetChanged.connect(self.codex_session_changed)
+        try:
+            self.codex_combo.currentTextChanged.disconnect()
+        except RuntimeError:
+            pass
+        self.codex_combo.currentIndexChanged.connect(
+            lambda _i: self.codex_session_changed.emit(str(self.codex_combo.currentData() or ""))
+        )
+        self.syncToggled.connect(self.reply_sync_toggled)
+        self.theme_btn.clicked.disconnect()
+        self.theme_btn.clicked.connect(self.theme_toggle_requested)
+
+        menu_button = next((w for w in self.sidebar.findChildren(QToolButton) if w.menu()), None)
+        if menu_button and menu_button.menu():
+            menu_button.menu().addAction("Quit panel", self.quit_requested.emit)
+
+    def _build_other_sync_controls(self):
+        opts = self.sync_box.parentWidget()
+        outer = opts.parentWidget().layout()
+        self.reply_sync_toggle = QToolButton(self)
+        self.reply_sync_toggle.setText("Other assistant reply sync")
+        self.reply_sync_toggle.setCheckable(True)
+        self.reply_sync_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.reply_sync_panel = QFrame(self)
+        panel_layout = QVBoxLayout(self.reply_sync_panel)
+        panel_layout.setContentsMargins(8, 4, 8, 4)
+        self.assistant_sync_controls = {}
+        for host, title in (("claude-code", "Claude Code"), ("antigravity", "Antigravity")):
+            row = QHBoxLayout()
+            label = QLabel(f"{title} conversation")
+            combo = QComboBox(self.reply_sync_panel)
+            combo.addItem(f"Choose a {title} conversation…", "")
+            combo.currentIndexChanged.connect(
+                lambda _i, key=host, widget=combo: self.assistant_session_changed.emit(key, str(widget.currentData() or ""))
+            )
+            refresh = QPushButton("Refresh", self.reply_sync_panel)
+            refresh.clicked.connect(lambda _checked=False, key=host: self.assistant_sessions_refresh_requested.emit(key))
+            check = QCheckBox(f"Show new replies in {title} on its next prompt", self.reply_sync_panel)
+            check.toggled.connect(lambda enabled, key=host: self.assistant_sync_toggled.emit(key, enabled))
+            row.addWidget(label)
+            row.addWidget(combo, 1)
+            row.addWidget(refresh)
+            panel_layout.addLayout(row)
+            panel_layout.addWidget(check)
+            self.assistant_sync_controls[host] = (combo, refresh, check)
+        self.reply_sync_panel.hide()
+        self.reply_sync_toggle.toggled.connect(self.reply_sync_panel.setVisible)
+        outer.addWidget(self.reply_sync_toggle)
+        outer.addWidget(self.reply_sync_panel)
+
+    def _show_context_menu(self):
+        menu = QMenu(self)
+        workspace_header = menu.addAction("Workspace")
+        workspace_header.setEnabled(False)
+        for name in self._workspace_names:
+            action = menu.addAction(f"  {name}")
+            action.setCheckable(True)
+            action.setChecked(name == self._workspace_value)
+            action.triggered.connect(lambda _checked=False, value=name: self._choose_workspace(value))
+        if self._project_names:
+            menu.addSeparator()
+            project_header = menu.addAction("Project")
+            project_header.setEnabled(False)
+        for name in self._project_names:
+            action = menu.addAction(f"  {name}")
+            action.setCheckable(True)
+            action.setChecked(name == self._project_value)
+            action.triggered.connect(lambda _checked=False, value=name: self._choose_project(value))
+        menu.setMinimumWidth(max(260, self.ctx.width()))
+        menu.exec(self.ctx.mapToGlobal(self.ctx.rect().bottomLeft()))
+
+    def _choose_workspace(self, value):
+        self._workspace_value = value
+        self._project_value = ""
+        self._update_context()
+        self.workspace_changed.emit(value)
+
+    def _choose_project(self, value):
+        self._project_value = value
+        self._update_context()
+        self.project_changed.emit(value)
+
+    def set_workspaces(self, names, selected=None):
+        self._workspace_names = list(names or [])
+        self._workspace_value = selected if selected in self._workspace_names else (self._workspace_names[0] if self._workspace_names else "")
+        self._update_context()
+
+    def set_projects(self, names, selected=None):
+        self._project_names = list(names or [])
+        self._project_value = selected if selected in self._project_names else (self._project_names[0] if self._project_names else "")
+        self._update_context()
+
+    def _update_context(self):
+        self.set_context(self._workspace_value or "Workspace", self._project_value or "All projects")
+
+    def set_chats(self, chats, selected=None):
+        self._chat_rows = list(chats or [])
+        items = []
+        self._chat_ids = {}
+        selected_id = None
+        for row in self._chat_rows:
+            title, preview = row[:2]
+            stamp = row[2] if len(row) > 2 else ""
+            unread = bool(row[3]) if len(row) > 3 else False
+            info = self.parent_chat_for_title(title)
+            chat_id = str((info or {}).get("id") or title)
+            self._chat_ids[chat_id] = title
+            items.append(ChatSummary(chat_id, title, preview or "No messages yet", stamp, unread))
+            if title == selected:
+                selected_id = chat_id
+        super().set_chats(items, selected_id)
+
+    def parent_chat_for_title(self, title):
+        return getattr(self, "chat_by_title", {}).get(title)
+
+    def _route_chat_selected(self, chat_id):
+        self.chat_selected.emit(self._chat_ids.get(chat_id, chat_id))
+
+    def set_messages(self, messages):
+        self._messages_data = list(messages or [])
+        super().set_messages(self._messages_data)
+
+    def add_message(self, sender, text, stamp=None, mine=None, grouping_key=None, *, scroll_to_bottom=True, via=""):
+        is_assistant = bool(via) or str(sender).casefold() in {"assistant", "datamondo assistant"}
+        msg = Message(str(sender), str(text), stamp or "", via=via or None, is_assistant=is_assistant)
+        self._messages_data.append(msg)
+        self.append_message(msg)
+
+    def clear_messages(self):
+        self._messages_data = []
+        super().set_messages([])
+
+    def set_theme(self, theme):
+        self.theme = theme if theme in {"light", "dark"} else "light"
+        self.apply_theme(self.theme == "dark")
+
+    def set_status(self, message, syncing=False):
+        self.status.setText("Syncing…" if syncing else (message or "Up to date"))
+        self.status.setToolTip(message or "")
+        if message and message != "Up to date":
+            self.set_connection_error(None)
+
+    def set_error(self, message):
+        self.set_connection_error(message)
+        self.status.setText("Connection issue")
+
+    def set_member_count(self, count):
+        self.members.setText("· Members unavailable" if count is None else f"· {count} member{'s' if count != 1 else ''}")
+
+    def set_profile(self, name):
+        self.set_account(name)
+
+    def set_authenticated(self, authenticated):
+        self.google_sign_in.setVisible(not authenticated)
+        self.microsoft_sign_in.setVisible(not authenticated)
+        self.invite_button = next((w for w in self.sidebar.findChildren(QPushButton) if w.text().strip() == "Invite teammate"), None)
+        if self.invite_button:
+            self.invite_button.setVisible(authenticated)
+
+    def set_reply_sync(self, enabled, available):
+        self.sync_box.blockSignals(True)
+        self.sync_box.setChecked(bool(enabled))
+        self.sync_box.setEnabled(bool(available))
+        self.sync_box.blockSignals(False)
+
+    def set_codex_sessions(self, sessions, selected=None, *, tooltip=""):
+        self.codex_combo.blockSignals(True)
+        self.codex_combo.clear()
+        self.codex_combo.addItem("Choose a Codex conversation…", "")
+        for session_id, label in sessions:
+            self.codex_combo.addItem(label, session_id)
+        index = self.codex_combo.findData(selected or "")
+        self.codex_combo.setCurrentIndex(max(0, index))
+        self.codex_combo.setToolTip(tooltip)
+        self.codex_combo.blockSignals(False)
+
+    def selected_codex_session(self):
+        return str(self.codex_combo.currentData() or "")
+
+    def set_assistant_sessions(self, host, sessions, selected=None, *, enabled=False, available=False):
+        combo, refresh, checkbox = self.assistant_sync_controls[host]
+        combo.blockSignals(True)
+        combo.clear()
+        title = "Claude Code" if host == "claude-code" else "Antigravity"
+        combo.addItem(f"Choose a {title} conversation…", "")
+        for session_id, label in sessions:
+            combo.addItem(label, session_id)
+        combo.setCurrentIndex(max(0, combo.findData(selected or "")))
+        combo.setEnabled(bool(available))
+        combo.blockSignals(False)
+        checkbox.blockSignals(True)
+        checkbox.setChecked(bool(enabled))
+        checkbox.setEnabled(bool(available and selected))
+        checkbox.blockSignals(False)
+        refresh.setEnabled(True)
+
+    def composer_text(self):
+        return self.input.toPlainText()
+
+    def clear_composer_if(self, expected):
+        if self.input.toPlainText() == expected:
+            self.input.clear()
+
+

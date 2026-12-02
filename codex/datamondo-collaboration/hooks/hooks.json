@@ -1,0 +1,29 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/privacy_guard.py\" codex",
+            "commandWindows": "py -3 -B \"%PLUGIN_ROOT%\\privacy_guard.py\" codex",
+            "timeout": 600,
+            "statusMessage": "Checking privacy and handling /dm locally"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/privacy_guard.py\" codex",
+            "commandWindows": "py -3 -B \"%PLUGIN_ROOT%\\privacy_guard.py\" codex",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
+}

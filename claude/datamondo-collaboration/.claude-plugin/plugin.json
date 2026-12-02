@@ -1,0 +1,6 @@
+{
+  "name": "datamondo-collaboration",
+  "version": "0.2.6",
+  "description": "Claude Code local privacy checks, shared-chat tools, and opt-in final-answer sharing.",
+  "hooks": "./hooks/claude-hooks.json"
+}

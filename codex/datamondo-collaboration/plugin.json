@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "datamondo-collaboration",
+  "version": "0.1.7",
+  "description": "Local privacy checks and explicit DataMondo shared-chat actions for coding assistants.",
+  "author": { "name": "DataMondo" },
+  "extensions": {
+    "com.openai": {
+      "hooks": "./hooks/hooks.json",
+      "interface": {
+        "displayName": "DataMondo",
+        "shortDescription": "Privacy guard and shared chat",
+        "longDescription": "Checks prompts locally for likely sensitive data. In Codex, /dm explicitly shares typed text before model submission; /dm-last N shares the last N user prompts and Codex's final answers from this conversation after a local privacy review. Invoke the datamondo skill as $datamondo to answer with Codex's selected model and share only the final text response to the selected DataMondo chat. /datamondo is only a best-effort local hook alias, not a registered Codex slash command.",
+        "developerName": "DataMondo",
+        "category": "Productivity"
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "datamondo",
+  "owner": {
+    "name": "DataMondo"
+  },
+  "metadata": {
+    "description": "DataMondo plugins for coding assistants."
+  },
+  "plugins": [
+    {
+      "name": "datamondo-collaboration",
+      "source": "./claude/datamondo-collaboration",
+      "description": "Claude Code local privacy checks, shared-chat tools, and opt-in final-answer sharing.",
+      "category": "productivity"
+    }
+  ]
+}

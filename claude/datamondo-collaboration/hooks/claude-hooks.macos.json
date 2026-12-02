@@ -1,0 +1,43 @@
+{
+  "hooks": {
+    "UserPromptExpansion": [
+      {
+        "matcher": "datamondo-collaboration:datamondo|datamondo",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/privacy_guard.py", "claude-expansion"],
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/privacy_guard.py", "claude"],
+            "timeout": 300,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/privacy_guard.py", "claude-stop"],
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
