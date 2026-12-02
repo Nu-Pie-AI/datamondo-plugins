@@ -8,8 +8,8 @@
             "type": "command",
             "command": "py",
             "args": ["-3", "-B", "${CLAUDE_PLUGIN_ROOT}/privacy_guard.py", "claude-expansion"],
-            "timeout": 30,
-            "onFailure": "block"
+            "timeout": 300,
+            "onFailure": "continue"
           }
         ]
       }
@@ -22,7 +22,7 @@
             "command": "py",
             "args": ["-3", "-B", "${CLAUDE_PLUGIN_ROOT}/privacy_guard.py", "claude"],
             "timeout": 300,
-            "onFailure": "block"
+            "onFailure": "continue"
           }
         ]
       }

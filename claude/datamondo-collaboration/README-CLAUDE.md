@@ -29,6 +29,7 @@ Use `/datamondo-collaboration:dm` to explicitly send text, `/datamondo-collabora
 ## Privacy and limits
 
 - Prompt-pattern scanning runs locally before Claude Code submits the prompt. It is best-effort: it can miss sensitive data or flag normal text. It does not scan attachments or the model's later file reads.
+- The check blocks a prompt only when it finds sensitive patterns. If the check cannot start (for example Python is missing or the plugin folder was removed) or hits an internal error, the prompt is sent instead of being blocked, and nothing is shared to DataMondo. If prompts stop being checked, run `/reload-plugins` or reinstall with `DataMondo-Setup.cmd`.
 - Clean prompts and model requests go to the Claude provider selected by the user. They are not sent to DataMondo for inference and do not use DataMondo credits.
 - For an explicitly invoked `/datamondo` request, only the final text response is shared after local scanning. The request, hidden reasoning, tool calls, tool results, and ordinary-turn answers are not posted to DataMondo.
 - This is a user-installed plugin. It is not an organization-enforced privacy control.

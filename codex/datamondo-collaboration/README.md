@@ -46,7 +46,7 @@ For `$datamondo` to work, the `datamondo` skill must be available and both the p
 
 ## Privacy and limits
 
-The detector is best-effort. It can miss sensitive text and can flag ordinary text. On ordinary prompts it scans only the submitted prompt string, not attachments or content the assistant reads later. The explicit `/dm-last N` action separately scans the selected previous prompts and answers locally before sharing them. Choosing Continue sends the checked text to its selected destination. Blocking in a hook does not guarantee the host app removes the typed prompt from its own local history.
+The detector is best-effort. It can miss sensitive text and can flag ordinary text. On ordinary prompts it scans only the submitted prompt string, not attachments or content the assistant reads later. The explicit `/dm-last N` action separately scans the selected previous prompts and answers locally before sharing them. Choosing Continue sends the checked text to its selected destination. In Claude Code, Codex and Antigravity a prompt is blocked only when the check finds sensitive patterns: if the hook cannot start or hits an internal error, the prompt is sent (with a notice when the hook could run) and nothing is shared to DataMondo. Reinstall with `DataMondo-Setup.cmd` if prompts stop being checked. Blocking in a hook does not guarantee the host app removes the typed prompt from its own local history.
 
 When `$read-datamondo-chat` is explicitly used, shared-chat text is returned to the assistant and therefore enters that assistant's selected provider context. The user should choose that provider with the workspace's data rules in mind.
 
@@ -57,6 +57,25 @@ The bearer credential is stored in Windows Credential Manager or macOS Keychain 
 Workspace, project, chat, participant, mention, and role authorization remain enforced by DataMondo on every API request. The plugin does not create credentials, memberships, or access rights.
 
 ## Windows setup
+
+### One-click install and update (recommended for teammates)
+
+Teammates download `DataMondo-Setup.cmd` once from `https://storage.googleapis.com/datamondo-desktop-releases-us-central1/assistant-plugins/setup/DataMondo-Setup.cmd` and double-click it whenever they want to install or update. Each run fetches the current `datamondo-setup.ps1` from the same folder, finds Claude Desktop, Codex and Antigravity on the PC (or takes `-Plugin claude-code,codex`), downloads `latest.zip` only when a newer version is published (checked against the published SHA-256), and installs the Python packages only when they are missing or `requirements-shared.txt` changed. `-Force` reinstalls. Downloads and state live in `%LOCALAPPDATA%\DataMondo\setup`.
+
+**From GitHub (preferred).** When git can read the private marketplace repo [Nu-Pie-AI/datamondo-plugins](https://github.com/Nu-Pie-AI/datamondo-plugins) without a prompt (after `gh auth login` and `gh auth setup-git`), the setup installs from it:
+
+- Claude Code, including the Claude Desktop Code tab (its bundled `claude.exe` is used when `claude` is not on PATH): `plugin marketplace add Nu-Pie-AI/datamondo-plugins`, `plugin install datamondo-collaboration@datamondo`, then `plugin update`. It sets the user variable `CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1`, because in-session installs and updates do not fall back from SSH to HTTPS. It notes an uploaded Desktop copy so the teammate can remove it and avoid a double privacy check.
+- Codex: `codex plugin marketplace add Nu-Pie-AI/datamondo-plugins --ref main --sparse .agents/plugins --sparse codex` (later `marketplace upgrade`), then `codex plugin add datamondo-collaboration@datamondo`. An earlier local copy (`~/.codex/plugins/datamondo-collaboration` and its `~/.agents/plugins/marketplace.json` entry) is removed and backed up.
+- Codex hooks point at `%LOCALAPPDATA%\DataMondo\codex-hooks\privacy_guard.py`, a copy of `codex_hook_launcher.py` that runs the newest installed plugin's guard. The hook command therefore never changes on plugin updates, and Codex asks for approval only once.
+
+Teammates can then update without the setup tool: `/plugin marketplace update datamondo` (or turn on auto-update in `/plugin`) and `codex plugin marketplace upgrade datamondo`. Run the setup again when the Python packages change.
+
+**Without GitHub access** the setup falls back to the zip. Codex is copied to `~/.codex/plugins/datamondo-collaboration` and added from a local marketplace. Claude Desktop gets the zip in Downloads plus the three upload steps. The setup prints how to get GitHub access. Antigravity always runs its own installer.
+
+`publish-to-gcs.ps1` uploads the setup files on every release (`-SetupOnly` uploads only them). With `-MarketplaceRepo <checkout of datamondo-plugins>` it then rebuilds that repo from the published Claude Code and Codex `latest.zip` with `build_marketplace.py` and commits; `-PushMarketplace` pushes. `-MarketplaceOnly` does only that step.
+
+### Manual setup
+
 
 Use a trusted private Git checkout that contains this package. Install Python 3.10 or newer with the `py` launcher and Tcl/Tk. From this directory, run `install-windows.cmd` (or `py -3 install_dependencies.py`). It installs `requirements-shared.txt` into a private per-user folder, `%LOCALAPPDATA%\DataMondo\python-packages\py3XY`, which the hooks, MCP server and chat window load ahead of global site-packages. Packages already installed with `pip install --user` keep working when that folder is absent.
 

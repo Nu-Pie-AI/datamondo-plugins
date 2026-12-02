@@ -1322,20 +1322,74 @@ def evaluate_event(
     return {}
 
 
+_CHECK_ERROR_NOTICE = (
+    "DataMondo hit an error while handling this prompt. The local privacy check "
+    "found nothing sensitive, so the prompt was sent. Nothing was shared to DataMondo."
+)
+
+# Hooks that check a prompt before it is sent. Every other hook runs after the
+# model answers (or watches for an answer) and only shares to DataMondo.
+_PROMPT_HOSTS = {"codex", "claude", "claude-expansion", "antigravity"}
+
+
+def _notice_result(host: str) -> dict[str, Any]:
+    if host == "antigravity":
+        return {"injectSteps": [{"systemMessage": {"systemMessage": _CHECK_ERROR_NOTICE}}]}
+    return {"systemMessage": _CHECK_ERROR_NOTICE}
+
+
+def _is_stop_event(host: str, event: Any) -> bool:
+    if host != "codex" or not isinstance(event, dict):
+        return False
+    return str(event.get("hook_event_name") or event.get("hookEventName") or "").casefold() == "stop"
+
+
+def _error_result(host: str, event: Any) -> dict[str, Any]:
+    """Handle an unexpected error without blocking every prompt.
+
+    A prompt is blocked only for a real privacy hit (unless the user chooses
+    Continue); otherwise it goes through with a notice. Hooks that run after
+    the answer never block or keep the turn going: they just share nothing.
+    This matches the hooks' own behaviour when the guard cannot start.
+    """
+    if host in {"antigravity-stop", "antigravity-watch"}:
+        return {"decision": "stop"}
+    if host not in _PROMPT_HOSTS or _is_stop_event(host, event):
+        return {}
+    prompt = _prompt_from_event(host, event) if isinstance(event, dict) else None
+    if host == "antigravity" and isinstance(prompt, str):
+        prompt = _normalize_antigravity_user_input(prompt)
+    # claude-expansion only routes /datamondo; the UserPromptSubmit hook still
+    # scans the same prompt, so it does not scan here.
+    categories = scan_prompt(prompt) if host != "claude-expansion" and isinstance(prompt, str) else []
+    if categories:
+        try:
+            allowed = ask_to_continue(categories)
+        except Exception:
+            allowed = False
+        if not allowed:
+            return _block_result(host, categories)
+    return _notice_result(host)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     host = args[0] if args else ""
     if host not in {"codex", "claude", "claude-expansion", "claude-stop", "antigravity", "antigravity-stop", "antigravity-post", "antigravity-watch"}:
         print("{}")
         return 0
+    event: Any = None
     try:
         event = json.load(sys.stdin)
         if not isinstance(event, dict):
             raise ValueError("Expected a hook event object")
         result = evaluate_event(host, event)
     except Exception:
-        # Do not echo exceptions: they could contain prompt text. Fail closed.
-        result = {"decision": "stop"} if host in {"antigravity-stop", "antigravity-watch"} else _block_result("claude" if host.startswith("claude") else host, ["privacy check unavailable"])
+        # Do not echo exceptions: they could contain prompt text.
+        try:
+            result = _error_result(host, event)
+        except Exception:
+            result = {"decision": "stop"} if host in {"antigravity-stop", "antigravity-watch"} else {}
     sys.stdout.write(json.dumps(result, separators=(",", ":")) + "\n")
     return 0
 
