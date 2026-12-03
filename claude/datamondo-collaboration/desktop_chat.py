@@ -620,6 +620,8 @@ class SharedChatWindow(ChatWindow):
         self.current_team_id = self.current_chat.get("team_id")
         self.title.setText(str(self.current_chat.get("title") or "Shared chat"))
         self.set_member_count(None)
+        self.chat_participants = []
+        self.set_mention_names([])
         if self.current_workspace:
             save_selection(self.current_workspace, self.current_chat)
             chat_id = str(self.current_chat.get("id") or "")
@@ -639,6 +641,41 @@ class SharedChatWindow(ChatWindow):
     def _apply_member_count(self, chat_id: str, rows):
         if self.current_chat and str(self.current_chat.get("id")) == chat_id:
             self.set_member_count(len(rows or []))
+            self.chat_participants = [row for row in rows or [] if row.get("user_id")]
+            self.set_mention_names(
+                self._display_name(row)
+                for row in self.chat_participants
+                if str(row.get("user_id")) != str(self.current_user_id or "")
+            )
+
+    @staticmethod
+    def _display_name(row) -> str:
+        return re.sub(r"\s+", " ", str(row.get("display_name") or "Teammate")).strip()
+
+    def _mentioned_user_ids(self, content: str) -> list[str]:
+        """Members whose "@Display Name" appears in the message, for notifications."""
+        mentioned: list[str] = []
+        for row in getattr(self, "chat_participants", []):
+            user_id = str(row.get("user_id") or "")
+            if not user_id or user_id == str(self.current_user_id or "") or user_id in mentioned:
+                continue
+            name = self._display_name(row)
+            if re.search(rf"(?<![\w.+-])@{re.escape(name)}(?![\w])", content, re.IGNORECASE):
+                mentioned.append(user_id)
+        return mentioned[:20]
+
+    def _refresh_participants(self):
+        if not self.api or not self.current_workspace or not self.current_chat:
+            return
+        api, workspace, team_id = self.api, self.current_workspace, self.current_team_id
+        chat_id = str(self.current_chat.get("id") or "")
+        self._run_async(
+            lambda: api.participants(workspace, chat_id, team_id),
+            "",
+            lambda rows: self._apply_member_count(chat_id, rows),
+            key=f"participants:{chat_id}",
+            show_status=False,
+        )
 
     @staticmethod
     def _format_chat_time(value):
@@ -846,9 +883,13 @@ class SharedChatWindow(ChatWindow):
             active = {row.get("user_id") for row in api.participants(workspace, chat["id"], team_id)}
             return [person for person in people if person.get("user_id") not in active]
 
-        self._run_async(load_invitable, "Loading authorized teammates…", self._show_invite)
+        self._run_async(
+            load_invitable,
+            "Loading authorized teammates…",
+            lambda people: self._show_invite(people, api, workspace, chat, team_id),
+        )
 
-    def _show_invite(self, people):
+    def _show_invite(self, people, api, workspace, chat, team_id):
         self.member_by_title = {
             f"{person.get('display_name') or 'Member'} ({person.get('email') or person.get('user_id')})": person
             for person in people
@@ -886,8 +927,12 @@ class SharedChatWindow(ChatWindow):
                 share_history=share_history,
             ),
             "Adding teammate to shared chat…",
-            lambda _result: self.set_status("Teammate added to the shared chat"),
+            self._teammate_added,
         )
+
+    def _teammate_added(self, _result):
+        self.set_status("Teammate added to the shared chat")
+        self._refresh_participants()
 
     def _send_message(self, content: str):
         if self.api is None or self.current_workspace is None or self.current_chat is None:
@@ -897,8 +942,11 @@ class SharedChatWindow(ChatWindow):
             return
         api, workspace, chat, team_id = self.api, self.current_workspace, self.current_chat, self.current_team_id
         chat_id = str(chat["id"])
+        mentioned = self._mentioned_user_ids(content)
         self._run_async(
-            lambda: api.send_human_message(workspace, chat_id, content, team_id=team_id),
+            lambda: api.send_human_message(
+                workspace, chat_id, content, team_id=team_id, mentioned_user_ids=mentioned
+            ),
             "Sending to shared chat…",
             lambda _result: self._message_sent(content, chat_id),
         )

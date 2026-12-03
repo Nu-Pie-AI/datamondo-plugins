@@ -17,17 +17,18 @@ from __future__ import annotations
 
 import html
 import os
+import re
 import sys
 import tempfile
 from dataclasses import dataclass, field
 
 import dm_shared  # noqa: F401  (loads the installer's private Python packages first)
-from PySide6.QtCore import QByteArray, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QRectF, QSize, QStringListModel, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QIcon,
                            QPainter, QPixmap, QTextBlockFormat, QTextCharFormat,
                            QTextCursor, QTextDocument, QTextFormat)
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFrame,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QMainWindow, QMenu, QPlainTextEdit, QPushButton,
                                QScrollArea, QSizePolicy, QStyle,
@@ -424,10 +425,14 @@ class DayDivider(QWidget):
 
 
 class ComposerEdit(QPlainTextEdit):
-    """Enter sends, Shift+Enter adds a new line; grows with its content."""
+    """Enter sends, Shift+Enter adds a new line; grows with its content.
+
+    Typing @ lists the chat's members; picking one inserts "@Name ".
+    """
 
     submitted = Signal()
     MIN_H, MAX_H = 46, 160
+    _MENTION_RE = re.compile(r"(?:^|(?<=\s))@([^\s@]{0,40})$")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -435,10 +440,65 @@ class ComposerEdit(QPlainTextEdit):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.document().setDocumentMargin(8)
+        self._mention_names: list[str] = []
+        self._completer = QCompleter(QStringListModel([], self), self)
+        self._completer.setWidget(self)
+        self._completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self._completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self._completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self._completer.activated.connect(self._insert_mention)
         self.textChanged.connect(self._fit)
+        self.textChanged.connect(self._update_mention_popup)
         self._fit()
 
+    def set_mention_names(self, names) -> None:
+        self._mention_names = sorted({str(n).strip() for n in names if str(n).strip()}, key=str.casefold)
+        self._completer.model().setStringList(self._mention_names)
+        if not self._mention_names:
+            self._completer.popup().hide()
+
+    def mention_popup_visible(self) -> bool:
+        return self._completer.popup().isVisible()
+
+    def _mention_prefix(self) -> str | None:
+        cursor = self.textCursor()
+        before = cursor.block().text()[: cursor.positionInBlock()]
+        match = self._MENTION_RE.search(before)
+        return match.group(1) if match else None
+
+    def _update_mention_popup(self) -> None:
+        popup = self._completer.popup()
+        prefix = self._mention_prefix()
+        if prefix is None or not self._mention_names:
+            popup.hide()
+            return
+        self._completer.setCompletionPrefix(prefix)
+        if self._completer.completionCount() == 0:
+            popup.hide()
+            return
+        popup.setCurrentIndex(self._completer.completionModel().index(0, 0))
+        rect = self.cursorRect()
+        rect.setWidth(max(220, popup.sizeHintForColumn(0) + 32))
+        self._completer.complete(rect)
+
+    def _insert_mention(self, name: str) -> None:
+        prefix = self._mention_prefix()
+        if prefix is None:
+            return
+        cursor = self.textCursor()
+        cursor.movePosition(
+            QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor, len(prefix) + 1
+        )
+        cursor.insertText(f"@{name} ")
+        self.setTextCursor(cursor)
+        self._completer.popup().hide()
+
     def keyPressEvent(self, e):
+        if self.mention_popup_visible() and e.key() in (
+            Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab, Qt.Key.Key_Escape, Qt.Key.Key_Backtab
+        ):
+            e.ignore()  # the member list picks or closes
+            return
         if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (
                 e.modifiers() & Qt.KeyboardModifier.ShiftModifier):
             self.submitted.emit()
@@ -756,6 +816,10 @@ class DataMondoPanel(QMainWindow):
             if chat.id == current_id:
                 item.setSelected(True)
                 self.chat_list.setCurrentItem(item)
+
+    def set_mention_names(self, names) -> None:
+        """Names offered after typing @ (the chat's other members)."""
+        self.input.set_mention_names(names)
 
     def set_chat_header(self, title: str, member_count: int):
         self._chat_title = title
