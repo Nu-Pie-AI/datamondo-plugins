@@ -229,6 +229,26 @@ QLabel#masked { color: @ink2; font-family: "Cascadia Mono", Consolas, monospace;
 QPushButton#secondary { background: @bg; color: @ink; border: 1px solid @line2; border-radius: 7px;
                         padding: 6px 16px; font-weight: 600; font-size: 13px; }
 QPushButton#secondary:hover { border-color: @ink3; }
+
+/* Standard pop-ups (new chat name, invite, notices, confirmations) follow the
+   panel theme instead of the Windows colours, which could be dark on dark. */
+QDialog, QMessageBox { background: @bg; }
+QDialog QLabel, QMessageBox QLabel { color: @ink; background: transparent; font-size: 13px; }
+QDialog QLineEdit { background: @bg; color: @ink; border: 1px solid @line2; border-radius: 6px;
+                    padding: 6px 8px; font-size: 13px;
+                    selection-background-color: @navySoft; selection-color: @ink; }
+QDialog QLineEdit:focus { border-color: @navy; }
+QDialog QPushButton, QMessageBox QPushButton {
+    background: @bg; color: @ink; border: 1px solid @line2; border-radius: 7px;
+    padding: 6px 16px; font-weight: 600; font-size: 13px; min-width: 64px; }
+QDialog QPushButton:hover, QMessageBox QPushButton:hover { border-color: @ink3; }
+QDialog QPushButton:default, QMessageBox QPushButton:default {
+    background: @navy; color: @onNavy; border-color: @navy; }
+QDialog QPushButton:disabled, QMessageBox QPushButton:disabled { color: @ink3; }
+QListView#mentionPopup { background: @bg; color: @ink; border: 1px solid @line2; border-radius: 6px;
+                         padding: 4px; outline: 0; font-size: 13px;
+                         selection-background-color: @sel; selection-color: @ink; }
+QListView#mentionPopup::item { padding: 5px 8px; border-radius: 4px; }
 """
 
 
@@ -447,6 +467,7 @@ class ComposerEdit(QPlainTextEdit):
         self._completer.setFilterMode(Qt.MatchFlag.MatchContains)
         self._completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
         self._completer.activated.connect(self._insert_mention)
+        self._completer.popup().setObjectName("mentionPopup")
         self.textChanged.connect(self._fit)
         self.textChanged.connect(self._update_mention_popup)
         self._fit()
