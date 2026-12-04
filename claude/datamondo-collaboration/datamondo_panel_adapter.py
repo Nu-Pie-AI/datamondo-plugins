@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QVBoxLayout, QWidget, QFrame
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget, QFrame
 
 from datamondo_panel import QSS, ChatSummary, DataMondoPanel, Message
+
+
+# Shown in the project list when no single project is chosen.
+ALL_PROJECTS = "All accessible chats"
 
 
 class _Choice:
@@ -22,6 +26,8 @@ class _EnableFlag:
 
 class ChatWindow(DataMondoPanel):
     send_requested = Signal(str)
+    attach_requested = Signal()
+    file_requested = Signal(str)
     new_chat_requested = Signal()
     refresh_requested = Signal()
     invite_requested = Signal()
@@ -62,16 +68,8 @@ class ChatWindow(DataMondoPanel):
         self.status.setObjectName("muted")
         header.layout().insertWidget(2, self.status)
 
-        self.google_sign_in = QPushButton("Continue with Google", self.sidebar)
-        self.microsoft_sign_in = QPushButton("Continue with Microsoft", self.sidebar)
-        self.google_sign_in.clicked.connect(self.google_sign_in_requested)
-        self.microsoft_sign_in.clicked.connect(self.microsoft_sign_in_requested)
-        side_layout = self.sidebar.layout()
-        invite = next((w for w in self.sidebar.findChildren(QPushButton) if w.text().strip() == "Invite teammate"), None)
-        if invite is not None:
-            index = side_layout.indexOf(invite)
-            side_layout.insertWidget(index, self.google_sign_in)
-            side_layout.insertWidget(index + 1, self.microsoft_sign_in)
+        self._authenticated = False
+        self._build_gate()
         self.set_authenticated(False)
 
         self._build_other_sync_controls()
@@ -83,6 +81,8 @@ class ChatWindow(DataMondoPanel):
         self.inviteRequested.connect(self.invite_requested)
         self.signOutRequested.connect(self.sign_out_requested)
         self.sendRequested.connect(self.send_requested)
+        self.attachRequested.connect(self.attach_requested)
+        self.fileRequested.connect(self.file_requested)
         self.codexTargetChanged.connect(self.codex_session_changed)
         try:
             self.codex_combo.currentTextChanged.disconnect()
@@ -98,6 +98,117 @@ class ChatWindow(DataMondoPanel):
         menu_button = next((w for w in self.sidebar.findChildren(QToolButton) if w.menu()), None)
         if menu_button and menu_button.menu():
             menu_button.menu().addAction("Quit panel", self.quit_requested.emit)
+
+    def _build_gate(self):
+        """A card in the middle of the window that asks the user to sign in, then
+        to choose a project, before the chat is shown. Without it, people missed
+        the small sign-in buttons in the sidebar and chats were created with no
+        project (which the DataMondo web and desktop apps never show)."""
+        main_layout = self.scroll.parentWidget().layout()
+        index = main_layout.indexOf(self.scroll)
+        self._feed_widgets = [self.scroll, main_layout.itemAt(index + 1).widget()]
+
+        self.gate = QWidget()
+        self.gate.setObjectName("feedBody")
+        outer = QVBoxLayout(self.gate)
+        outer.addStretch(1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        card = QFrame()
+        card.setObjectName("gateCard")
+        card.setFixedWidth(420)
+        card.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Maximum)
+        v = QVBoxLayout(card)
+        v.setContentsMargins(32, 28, 32, 28)
+        v.setSpacing(12)
+        self.gate_title = QLabel()
+        self.gate_title.setObjectName("gateTitle")
+        self.gate_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.gate_title.setWordWrap(True)
+        self.gate_text = QLabel()
+        self.gate_text.setObjectName("gateText")
+        self.gate_text.setWordWrap(True)
+        self.gate_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        v.addWidget(self.gate_title)
+        v.addWidget(self.gate_text)
+        v.addSpacing(6)
+
+        self.google_sign_in = QPushButton("Continue with Google")
+        self.google_sign_in.setObjectName("send")
+        self.microsoft_sign_in = QPushButton("Continue with Microsoft")
+        self.microsoft_sign_in.setObjectName("secondary")
+        for button in (self.google_sign_in, self.microsoft_sign_in):
+            button.setMinimumHeight(38)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            v.addWidget(button)
+        self.google_sign_in.clicked.connect(self.google_sign_in_requested)
+        self.microsoft_sign_in.clicked.connect(self.microsoft_sign_in_requested)
+
+        self.gate_workspace_label = QLabel("Workspace")
+        self.gate_workspace_label.setObjectName("gateText")
+        self.gate_workspace = QComboBox()
+        self.gate_project_label = QLabel("Project")
+        self.gate_project_label.setObjectName("gateText")
+        self.gate_project = QComboBox()
+        for widget in (self.gate_workspace_label, self.gate_workspace, self.gate_project_label, self.gate_project):
+            v.addWidget(widget)
+        self.gate_workspace.activated.connect(
+            lambda i: self._choose_workspace(self.gate_workspace.itemText(i)))
+        self.gate_project.activated.connect(self._gate_project_activated)
+
+        row.addWidget(card)
+        row.addStretch(1)
+        outer.addLayout(row)
+        outer.addStretch(2)
+        main_layout.insertWidget(index, self.gate, 1)
+
+    def _gate_project_activated(self, index):
+        name = self.gate_project.itemData(index)
+        if name:
+            self._choose_project(name)
+
+    def needs_project(self):
+        return self._project_value in ("", ALL_PROJECTS)
+
+    def _refresh_gate(self):
+        if not hasattr(self, "gate"):
+            return
+        signing_in = not self._authenticated
+        choosing = self._authenticated and self.needs_project()
+        self.gate.setVisible(signing_in or choosing)
+        for widget in self._feed_widgets:
+            widget.setVisible(not (signing_in or choosing))
+        self.google_sign_in.setVisible(signing_in)
+        self.microsoft_sign_in.setVisible(signing_in)
+        many_workspaces = choosing and len(self._workspace_names) > 1
+        self.gate_workspace_label.setVisible(many_workspaces)
+        self.gate_workspace.setVisible(many_workspaces)
+        projects = [name for name in self._project_names if name != ALL_PROJECTS]
+        self.gate_project_label.setVisible(choosing and bool(projects))
+        self.gate_project.setVisible(choosing and bool(projects))
+        if signing_in:
+            self.gate_title.setText("Sign in to DataMondo")
+            self.gate_text.setText("Sign in to see your team's shared chats and send messages from your coding assistant.")
+        elif choosing:
+            self.gate_title.setText("Choose a project")
+            if projects:
+                self.gate_text.setText("Pick the project whose chats you want to use. New chats are created in this project.")
+            elif self._workspace_names:
+                self.gate_text.setText("Loading projects… If none appear, create a project in DataMondo first.")
+            else:
+                self.gate_text.setText("Loading your workspaces…")
+        self.gate_workspace.blockSignals(True)
+        self.gate_workspace.clear()
+        self.gate_workspace.addItems(self._workspace_names)
+        self.gate_workspace.setCurrentText(self._workspace_value)
+        self.gate_workspace.blockSignals(False)
+        self.gate_project.blockSignals(True)
+        self.gate_project.clear()
+        self.gate_project.addItem("Choose a project…", "")
+        for name in projects:
+            self.gate_project.addItem(name, name)
+        self.gate_project.setCurrentIndex(0)
+        self.gate_project.blockSignals(False)
 
     def _build_other_sync_controls(self):
         opts = self.sync_box.parentWidget()
@@ -177,6 +288,7 @@ class ChatWindow(DataMondoPanel):
 
     def _update_context(self):
         self.set_context(self._workspace_value or "Workspace", self._project_value or "All projects")
+        self._refresh_gate()
 
     def set_chats(self, chats, selected=None):
         self._chat_rows = list(chats or [])
@@ -205,9 +317,11 @@ class ChatWindow(DataMondoPanel):
         self._messages_data = list(messages or [])
         super().set_messages(self._messages_data)
 
-    def add_message(self, sender, text, stamp=None, mine=None, grouping_key=None, *, scroll_to_bottom=True, via=""):
+    def add_message(self, sender, text, stamp=None, mine=None, grouping_key=None, *, scroll_to_bottom=True, via="", files=None):
         is_assistant = bool(via) or str(sender).casefold() in {"assistant", "datamondo assistant"}
-        msg = Message(str(sender), str(text), stamp or "", via=via or None, is_assistant=is_assistant)
+        msg = Message(
+            str(sender), str(text), stamp or "", via=via or None, is_assistant=is_assistant, files=list(files or [])
+        )
         self._messages_data.append(msg)
         self.append_message(msg)
 
@@ -236,8 +350,8 @@ class ChatWindow(DataMondoPanel):
         self.set_account(name)
 
     def set_authenticated(self, authenticated):
-        self.google_sign_in.setVisible(not authenticated)
-        self.microsoft_sign_in.setVisible(not authenticated)
+        self._authenticated = bool(authenticated)
+        self._refresh_gate()
         self.invite_button = next((w for w in self.sidebar.findChildren(QPushButton) if w.text().strip() == "Invite teammate"), None)
         if self.invite_button:
             self.invite_button.setVisible(authenticated)

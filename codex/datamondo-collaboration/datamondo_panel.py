@@ -56,6 +56,7 @@ class Message:
     via: str | None = None         # e.g. "Claude Code" for shared AI replies
     is_assistant: bool = False
     mentions: list[str] = field(default_factory=list)  # display names to highlight
+    files: list[tuple[str, str]] = field(default_factory=list)  # (file name, key) shown as save links
 
     def __post_init__(self):
         if not self.initials:
@@ -221,6 +222,9 @@ QDialog#privacyDialog { background: @bg; }
 #warnBadge { background: @bannerBg; border: 1px solid @bannerLine; border-radius: 18px; }
 #dlgTitle { font-size: 16px; font-weight: 600; }
 #dlgText { color: @ink2; font-size: 13px; }
+#gateCard { background: @bg; border: 1px solid @line2; border-radius: 12px; }
+#gateTitle { font-size: 20px; font-weight: 700; }
+#gateText { color: @ink2; font-size: 13px; }
 #findings { background: @side; border: 1px solid @line2; border-radius: 8px; }
 #findingRow { background: transparent; }
 #findingRow[first="false"] { border-top: 1px solid @line; }
@@ -367,6 +371,7 @@ def markdown_to_html(text: str, mentions: list[str]) -> str:
 
 class MessageWidget(QWidget):
     COLLAPSED_H = 190
+    fileClicked = Signal(str)
 
     def __init__(self, msg: Message, parent=None):
         super().__init__(parent)
@@ -412,6 +417,21 @@ class MessageWidget(QWidget):
             self.more.setCursor(Qt.CursorShape.PointingHandCursor)
             self.more.clicked.connect(self._toggle)
             col.addWidget(self.more, 0, Qt.AlignmentFlag.AlignLeft)
+
+        if msg.files:
+            links = "&nbsp;&nbsp; ".join(
+                f'<a href="{html.escape(key, quote=True)}">📎 {html.escape(name)}</a>' for name, key in msg.files
+            )
+            self.files = QLabel(links)
+            self.files.setObjectName("fileLinks")
+            self.files.setWordWrap(True)
+            self.files.setTextFormat(Qt.TextFormat.RichText)
+            self.files.setOpenExternalLinks(False)
+            self.files.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
+            self.files.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.files.setToolTip("Click a file to save it to this computer")
+            self.files.linkActivated.connect(self.fileClicked.emit)
+            col.addWidget(self.files)
 
         row.addLayout(col, 1)
         self.refresh_theme()
@@ -536,6 +556,8 @@ class ComposerEdit(QPlainTextEdit):
 
 class DataMondoPanel(QMainWindow):
     sendRequested = Signal(str)
+    attachRequested = Signal()
+    fileRequested = Signal(str)          # key of a shared file the user clicked to save
     chatSelected = Signal(str)
     newChatRequested = Signal()
     inviteRequested = Signal()
@@ -757,15 +779,31 @@ class DataMondoPanel(QMainWindow):
         cv = QVBoxLayout(composer)
         cv.setContentsMargins(6, 4, 8, 8)
         cv.setSpacing(0)
+        self._pending_files: list[str] = []
+        files_row = QHBoxLayout()
+        files_row.setContentsMargins(8, 4, 4, 0)
+        self.files_label = QLabel()
+        self.files_label.setObjectName("muted")
+        self.files_label.setWordWrap(True)
+        self.files_clear = QToolButton()
+        self.files_clear.setText("✕")
+        self.files_clear.setToolTip("Remove attached files")
+        self.files_clear.clicked.connect(lambda: self.set_pending_files([]))
+        files_row.addWidget(self.files_label, 1)
+        files_row.addWidget(self.files_clear)
+        self.files_label.hide()
+        self.files_clear.hide()
+        cv.addLayout(files_row)
         self.input = ComposerEdit()
         self.input.submitted.connect(self._send)
-        self.input.textChanged.connect(
-            lambda: self.send_btn.setEnabled(bool(self.input.toPlainText().strip())))
+        self.input.textChanged.connect(self._update_send_enabled)
         cv.addWidget(self.input)
         bar = QHBoxLayout()
         bar.setSpacing(2)
         attach = QToolButton()
-        attach.setToolTip("Attach")
+        attach.setToolTip("Attach files or images")
+        attach.clicked.connect(self.attachRequested)
+        self.attach_btn = attach
         self._icon(attach, "plus", "ink2", 17)
         mention = QToolButton()
         mention.setToolTip("Mention someone")
@@ -810,9 +848,24 @@ class DataMondoPanel(QMainWindow):
     # ------------------------------------------------------------ behaviour
     def _send(self):
         text = self.input.toPlainText().strip()
-        if text:
+        if text or self._pending_files:
             self.sendRequested.emit(text)
             self.input.clear()
+
+    def _update_send_enabled(self):
+        self.send_btn.setEnabled(bool(self.input.toPlainText().strip() or self._pending_files))
+
+    def pending_files(self) -> list[str]:
+        return list(self._pending_files)
+
+    def set_pending_files(self, paths: list[str]) -> None:
+        """Files chosen with the attach button, sent with the next message."""
+        self._pending_files = list(dict.fromkeys(paths))
+        names = [os.path.basename(path) for path in self._pending_files]
+        self.files_label.setText("Attached: " + ", ".join(names) if names else "")
+        self.files_label.setVisible(bool(names))
+        self.files_clear.setVisible(bool(names))
+        self._update_send_enabled()
 
     def _stick_to_bottom(self, _min, maximum):
         self.scroll.verticalScrollBar().setValue(maximum)
@@ -865,6 +918,7 @@ class DataMondoPanel(QMainWindow):
             self.feed.addWidget(DayDivider(msg.day))
             self._last_day = msg.day
         w = MessageWidget(msg)
+        w.fileClicked.connect(self.fileRequested.emit)
         self._messages.append(w)
         self.feed.addWidget(w)
 

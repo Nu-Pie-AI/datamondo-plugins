@@ -7,12 +7,13 @@ import queue
 import re
 import sys
 import threading
+from pathlib import Path
 from datetime import datetime
 
 import dm_shared  # noqa: F401  (loads the installer's private Python packages first)
 from PySide6.QtCore import QSettings, QTimer, Qt
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton, QVBoxLayout
 
 from datamondo_panel_adapter import ChatWindow, QSS
 from dm_shared.api import DataMondoApi, DataMondoError
@@ -35,6 +36,17 @@ from dm_shared.reply_sync import (
     select_codex_session,
 )
 from dm_shared.selection import clear_selection, load_selection, save_selection
+from dm_shared.bridge import MAX_SHARED_FILES, default_download_folder, read_shared_file
+
+
+def visible_workspaces(workspaces: list[dict]) -> list[dict]:
+    """Organization members see only their organization workspaces.
+
+    Shared chats live in organization workspaces, so a personal workspace is
+    only listed for people who belong to no organization.
+    """
+    organizations = [item for item in workspaces if item.get("scope") == "organization"]
+    return organizations or list(workspaces)
 
 
 class SharedChatWindow(ChatWindow):
@@ -79,6 +91,9 @@ class SharedChatWindow(ChatWindow):
         self.new_chat_requested.connect(self._create_chat)
         self.invite_requested.connect(self._invite)
         self.send_requested.connect(self._send_message)
+        self._shared_files: dict[str, str] = {}
+        self.attach_requested.connect(self._choose_files)
+        self.file_requested.connect(self._save_shared_file)
         self.reply_sync_toggled.connect(self._reply_sync_toggled)
         self.codex_session_changed.connect(self._codex_session_changed)
         self.codex_sessions_refresh_requested.connect(self._refresh_codex_sessions)
@@ -457,10 +472,10 @@ class SharedChatWindow(ChatWindow):
         self.current_user_id = str(profile.get("userId") or "") or None
         self.current_user_name = str(profile.get("displayName") or profile.get("name") or "You")
         self.set_profile(self.current_user_name)
-        self.workspaces = result.get("workspaces") or []
+        self.workspaces = visible_workspaces(result.get("workspaces") or [])
         self.workspace_by_title = {}
         for workspace in self.workspaces:
-            title = f"{workspace.get('name', 'Workspace')} · {workspace.get('scope', 'workspace')}"
+            title = str(workspace.get("name") or "Workspace")
             while title in self.workspace_by_title:
                 title = f"{title} · {str(workspace.get('workspace_id', ''))[:8]}"
             self.workspace_by_title[title] = workspace
@@ -781,15 +796,48 @@ class SharedChatWindow(ChatWindow):
             "codex": "Codex",
         }.get(source, "")
         grouping_key = str(author_id or author)
+        text = str(row.get("content") or "")
+        message_id = str(row.get("id") or "")
+        files = []
+        for index, item in enumerate(row.get("attachments") or []):
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("filename") or "file")
+            key = f"{message_id}|{index}"
+            self._shared_files[key] = name
+            files.append((name, key))
         self.add_message(
             author,
-            str(row.get("content") or ""),
+            text,
             self._format_stamp(row.get("created_at")),
             mine=mine,
             grouping_key=grouping_key,
             scroll_to_bottom=scroll_to_bottom,
             via=via,
+            files=files,
         )
+
+    def _save_shared_file(self, key: str):
+        name = self._shared_files.get(key)
+        if not name or self.api is None or self.current_workspace is None or self.current_chat is None:
+            return
+        message_id, _, index_text = key.rpartition("|")
+        folder = default_download_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        path, _filter = QFileDialog.getSaveFileName(self, "Save shared file", str(folder / name))
+        if not path:
+            return
+        api, workspace = self.api, self.current_workspace
+        chat_id, team_id = str(self.current_chat["id"]), self.current_team_id
+
+        def download():
+            data = api.download_attachment(workspace, chat_id, message_id, int(index_text), team_id)
+            target = Path(path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            return str(target)
+
+        self._run_async(download, f"Downloading {name}…", lambda saved: self.set_status(f"Saved {name} to {saved}"))
 
     def _sync_messages_for(self, chat_id: str, rows):
         if not self.current_chat or str(self.current_chat.get("id")) != chat_id:
@@ -848,18 +896,21 @@ class SharedChatWindow(ChatWindow):
         if self.current_workspace.get("scope") != "organization":
             QMessageBox.information(self, "Organization workspace required", "Shared chats can be created in an organization workspace.")
             return
+        project = self.project_by_title.get(self.project.currentText())
+        if not project or not project.get("id"):
+            # Chats without a project never appear in the DataMondo web or desktop app.
+            QMessageBox.information(
+                self,
+                "Choose a project",
+                "Choose a project above before creating a shared chat, so it also appears in the DataMondo web and desktop apps.",
+            )
+            return
         title, accepted = QInputDialog.getText(self, "New shared chat", "Chat name:")
         if not accepted or not title.strip():
             return
-        project = self.project_by_title.get(self.project.currentText())
         api, workspace = self.api, self.current_workspace
         self._run_async(
-            lambda: api.create_chat(
-                workspace,
-                title.strip(),
-                project_id=project.get("id") if project else None,
-                team_id=project.get("team_id") if project else None,
-            ),
+            lambda: api.create_chat(workspace, title.strip(), project_id=project["id"]),
             "Creating shared chat…",
             self._created_chat,
         )
@@ -934,24 +985,55 @@ class SharedChatWindow(ChatWindow):
         self.set_status("Teammate added to the shared chat")
         self._refresh_participants()
 
+    def _choose_files(self):
+        if self.current_chat is None:
+            QMessageBox.information(self, "Choose a chat", "Select a shared chat before attaching files.")
+            return
+        paths, _filter = QFileDialog.getOpenFileNames(self, "Attach files or images")
+        if paths:
+            chosen = self.pending_files() + paths
+            if len(chosen) > MAX_SHARED_FILES:
+                QMessageBox.information(self, "Too many files", f"Attach at most {MAX_SHARED_FILES} files to one message.")
+                chosen = chosen[:MAX_SHARED_FILES]
+            self.set_pending_files(chosen)
+
     def _send_message(self, content: str):
         if self.api is None or self.current_workspace is None or self.current_chat is None:
             QMessageBox.information(self, "Choose a chat", "Select a shared chat first.")
             return
-        if not content.strip():
+        files = self.pending_files()
+        if not content.strip() and not files:
             return
         api, workspace, chat, team_id = self.api, self.current_workspace, self.current_chat, self.current_team_id
+        project_id = str(chat.get("project_id") or "")
+        if files and not project_id:
+            QMessageBox.information(
+                self, "Files need a project chat",
+                "This chat does not belong to a project, so files cannot be attached. Choose a chat inside a project.",
+            )
+            return
         chat_id = str(chat["id"])
-        mentioned = self._mentioned_user_ids(content)
+        mentioned = self._mentioned_user_ids(content) if content.strip() else []
+
+        def send():
+            # Files are sent as they are, without a privacy check (product decision).
+            refs = []
+            for path in files:
+                name, data = read_shared_file(path)
+                refs.append(api.upload_file(workspace, project_id, name, data, team_id=team_id))
+            return api.send_human_message(
+                workspace, chat_id, content, team_id=team_id, mentioned_user_ids=mentioned, files=refs
+            )
+
         self._run_async(
-            lambda: api.send_human_message(
-                workspace, chat_id, content, team_id=team_id, mentioned_user_ids=mentioned
-            ),
-            "Sending to shared chat…",
-            lambda _result: self._message_sent(content, chat_id),
+            send,
+            "Uploading files…" if files else "Sending to shared chat…",
+            lambda _result: self._message_sent(content, chat_id, files),
         )
 
-    def _message_sent(self, content: str, chat_id: str):
+    def _message_sent(self, content: str, chat_id: str, files=None):
+        if files and self.pending_files() == files:
+            self.set_pending_files([])
         self.clear_composer_if(content)
         self.set_status("Shared in DataMondo. No model was called.")
         if self.current_chat and str(self.current_chat.get("id")) == chat_id:

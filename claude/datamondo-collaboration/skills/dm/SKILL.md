@@ -1,6 +1,6 @@
 ---
 name: dm
-description: Explicitly share one message with the currently selected DataMondo shared chat.
+description: Send a message to the selected DataMondo shared chat when the user asks in plain words (for example "tell Ali the build is fixed" or "mention Sara and send this") or with /dm.
 ---
 
 In Codex, the trusted local `UserPromptSubmit` hook handles `/dm @handle message`
@@ -32,10 +32,10 @@ tools, such as sharing the immediately preceding assistant response. In hosts
 without the Codex direct hook, the model receives the explicit command and
 calls the tool described below.
 
-When this skill is explicitly invoked for a message that should be sent to shared chat:
+When the user asks, in plain words or with `/dm`, for a message to be sent to shared chat:
 
 1. Call `send_to_shared_chat` with the full explicit message text and `mention_handles: ["handle"]`. The local integration resolves the handle to the active participant ID and normalizes generated collision-safe mention text to the display name required by DataMondo's mention validation.
-2. Never send the rest of the user's prompt, prior context, file contents, attachments, or an assistant response unless the user explicitly included that text in this `/dm` invocation.
+2. Never send the rest of the user's prompt, prior context, file contents, attachments, or an assistant response unless the user explicitly asked for that text to be sent.
 3. If multiple `@handles` are explicitly included, pass each handle and preserve the full message exactly.
 4. If no active chat is selected, tell the user to run `/open-datamondo` and choose one. Do not create or select a chat implicitly.
 5. Report only whether sending succeeded or failed. Do not quote the message back.

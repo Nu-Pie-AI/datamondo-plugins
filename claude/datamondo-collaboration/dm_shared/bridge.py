@@ -15,6 +15,12 @@ from .api import DataMondoApi, DataMondoError
 from .selection import load_selection, save_selection, workspace_from_selection
 
 
+NO_CHAT_SELECTED = (
+    "No DataMondo shared chat is selected yet. Open DataMondo (/open-datamondo), sign in, "
+    "choose a project, then pick or create a chat and invite the people you work with."
+)
+
+
 def _api() -> DataMondoApi:
     return DataMondoApi()
 
@@ -22,7 +28,7 @@ def _api() -> DataMondoApi:
 def _selected(api: DataMondoApi):
     selection = load_selection()
     if selection is None:
-        raise DataMondoError("Open DataMondo and select a chat first")
+        raise DataMondoError(NO_CHAT_SELECTED)
     workspace = workspace_from_selection(selection, api.workspaces())
     if workspace is None:
         raise DataMondoError("The saved workspace is no longer available. Select a chat again.")
@@ -167,9 +173,15 @@ def read_active_chat(limit: int = 40) -> list[dict[str, Any]]:
     messages = api.messages(workspace, chat["id"], selection.get("team_id") or None)
     return [
         {
+            "message_id": str(row.get("id") or ""),
             "role": row.get("role"),
             "author_name": str((row.get("author") or {}).get("display_name") or "").strip()[:120],
             "content": row.get("content"),
+            "attachments": [
+                str(item.get("filename") or "file")
+                for item in (row.get("attachments") or [])
+                if isinstance(item, dict)
+            ],
             "created_at": row.get("created_at"),
         }
         for row in messages[-limit:]
@@ -199,8 +211,16 @@ def _resolve_mentions(api: DataMondoApi, workspace, chat, selection, handles: li
             }
             if handle in aliases:
                 matches.append((person, user_id))
-        if len(matches) != 1:
-            raise DataMondoError(f"Mention @{raw_handle.lstrip('@')} does not uniquely match an active chat participant")
+        name = raw_handle.lstrip("@")
+        if not matches:
+            raise DataMondoError(
+                f"{name} is not a member of this DataMondo chat, so nothing was sent. Invite them first: "
+                "open DataMondo (/open-datamondo) and use Invite teammate, then send again."
+            )
+        if len(matches) > 1:
+            raise DataMondoError(
+                f"@{name} matches more than one member of this chat. Mention them by email instead."
+            )
         person, user_id = matches[0]
         if user_id not in resolved:
             resolved.append(user_id)
@@ -243,6 +263,152 @@ def share_message(content: str, mention_handles: list[str] | None = None) -> str
         mentioned_user_ids=mentions,
     )
     return "Shared your message in the selected DataMondo chat. No model was called by DataMondo."
+
+
+MAX_SHARED_FILES = 10
+MAX_SHARED_FILE_BYTES = 100 * 1024 * 1024
+
+
+def read_shared_file(path_text: str) -> tuple[str, bytes]:
+    from pathlib import Path
+
+    path = Path(path_text).expanduser()
+    if not path.is_absolute():
+        raise DataMondoError(f"Give the full path of the file to share, not '{path_text}'")
+    if not path.is_file():
+        raise DataMondoError(f"File not found: {path}")
+    size = path.stat().st_size
+    if size == 0:
+        raise DataMondoError(f"{path.name} is empty")
+    if size > MAX_SHARED_FILE_BYTES:
+        raise DataMondoError(f"{path.name} is larger than 100 MB")
+    return path.name, path.read_bytes()
+
+
+def share_files(paths: list[str], content: str = "", mention_handles: list[str] | None = None) -> str:
+    """Upload files and post them, with an optional message, to the selected chat.
+
+    Files are not privacy-scanned (by product decision); only files the user
+    asked to share are sent. The chat must belong to a project.
+    """
+    paths = [item for item in (paths or []) if isinstance(item, str) and item.strip()]
+    if not paths:
+        raise DataMondoError("Choose at least one file to share")
+    if len(paths) > MAX_SHARED_FILES:
+        raise DataMondoError(f"Share at most {MAX_SHARED_FILES} files at a time")
+    if len(content) > 100_000:
+        raise DataMondoError("This message is too long for DataMondo chat")
+    files_data = [read_shared_file(item) for item in paths]
+    api = _api()
+    selection, workspace, chat = _selected(api)
+    project_id = str(chat.get("project_id") or "")
+    if not project_id:
+        raise DataMondoError(
+            "This chat does not belong to a project, so DataMondo cannot attach files to it. Choose a chat inside a project."
+        )
+    team_id = selection.get("team_id") or None
+    mentions, message_content = (
+        _resolve_mentions(api, workspace, chat, selection, mention_handles or [], content)
+        if content.strip()
+        else ([], "")
+    )
+    uploaded = [
+        api.upload_file(workspace, project_id, name, data, team_id=team_id)
+        for name, data in files_data
+    ]
+    api.send_human_message(
+        workspace,
+        chat["id"],
+        message_content,
+        team_id=team_id,
+        mentioned_user_ids=mentions,
+        files=uploaded,
+    )
+    names = ", ".join(item["filename"] for item in uploaded)
+    return f"Shared {len(uploaded)} file{'s' if len(uploaded) != 1 else ''} ({names}) in the selected DataMondo chat."
+
+
+def default_download_folder():
+    from pathlib import Path
+
+    return Path.home() / "Downloads" / "DataMondo"
+
+
+def _safe_download_name(filename: str) -> str:
+    name = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", str(filename or "")).replace("..", "_").strip(" .")
+    return name[:200] or "datamondo-file"
+
+
+def save_download(folder, filename: str, data: bytes):
+    """Write data into folder without overwriting an existing file; returns the path."""
+    from pathlib import Path
+
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    name = _safe_download_name(filename)
+    stem, dot, suffix = name.rpartition(".")
+    if not dot:
+        stem, suffix = name, ""
+    target = folder / name
+    counter = 1
+    while True:
+        try:
+            with open(target, "xb") as output:
+                output.write(data)
+            return target
+        except FileExistsError:
+            target = folder / (f"{stem} ({counter}).{suffix}" if suffix else f"{stem} ({counter})")
+            counter += 1
+            if counter > 999:
+                raise DataMondoError(f"Too many copies of {name} in {folder}") from None
+
+
+def download_shared_file(file_name: str, message_id: str = "", save_folder: str = "") -> str:
+    """Save one file a teammate shared in the selected chat to this computer.
+
+    Looks in the chat's recent messages for the file (the newest match, or the
+    one in message_id). The file is only saved, never opened or run.
+    """
+    from pathlib import Path
+
+    wanted = str(file_name or "").strip().casefold()
+    if not wanted:
+        raise DataMondoError("Say which shared file to download")
+    folder = Path(save_folder).expanduser() if save_folder and save_folder.strip() else default_download_folder()
+    if not folder.is_absolute():
+        raise DataMondoError(f"Give the full path of the folder to save into, not '{save_folder}'")
+    api = _api()
+    selection, workspace, chat = _selected(api)
+    team_id = selection.get("team_id") or None
+    found = None
+    for row in reversed(api.messages(workspace, chat["id"], team_id)):
+        if message_id and str(row.get("id")) != str(message_id):
+            continue
+        for index, item in enumerate(row.get("attachments") or []):
+            if isinstance(item, dict) and str(item.get("filename") or "").casefold() == wanted:
+                found = (row, index, str(item.get("filename")))
+                break
+        if found:
+            break
+    if found is None:
+        raise DataMondoError(
+            f"No file named {file_name} was found in the recent messages of the selected chat."
+        )
+    row, index, real_name = found
+    try:
+        data = api.download_attachment(workspace, chat["id"], str(row["id"]), index, team_id)
+    except DataMondoError as exc:
+        if "do not have access" not in str(exc):
+            raise
+        raise DataMondoError(
+            f"DataMondo could not provide {real_name}: the file is no longer available, "
+            "or this DataMondo server does not support downloads yet."
+        ) from None
+    if not data:
+        raise DataMondoError(f"DataMondo returned an empty file for {real_name}.")
+    path = save_download(folder, real_name, data)
+    sender = str((row.get("author") or {}).get("display_name") or "a teammate").strip()
+    return f"Downloaded {real_name} from {sender} to {path}. It was saved only, not opened."
 
 
 def prepare_datamondo_turn(session_id: str, turn_id: str) -> str:

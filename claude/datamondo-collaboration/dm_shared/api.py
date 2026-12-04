@@ -47,7 +47,9 @@ class DataMondoApi:
         query: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
         body: Mapping[str, Any] | None = None,
+        raw: bytes | None = None,
         authenticated: bool = True,
+        binary: bool = False,
     ) -> Any:
         url = f"{self.base_url}/api/v1/{path.lstrip('/')}"
         if query:
@@ -57,6 +59,8 @@ class DataMondoApi:
         request_headers = {"Accept": "application/json", "Cache-Control": "no-store"}
         if body is not None:
             request_headers["Content-Type"] = "application/json"
+        elif raw is not None:
+            request_headers["Content-Type"] = "application/octet-stream"
         if authenticated:
             token = self._token_getter()
             if not token:
@@ -64,7 +68,7 @@ class DataMondoApi:
             request_headers["Authorization"] = f"Bearer {token}"
         if headers:
             request_headers.update(headers)
-        data = json.dumps(body, separators=(",", ":")).encode("utf-8") if body is not None else None
+        data = json.dumps(body, separators=(",", ":")).encode("utf-8") if body is not None else raw
         req = urllib.request.Request(url, data=data, headers=request_headers, method=method)
         try:
             with self._opener(req, timeout=self._timeout) as response:
@@ -93,11 +97,19 @@ class DataMondoApi:
                 raise DataMondoError(
                     "You do not have access to this workspace or chat. Refresh your access and try again."
                 ) from None
+            if status == 410:
+                raise DataMondoError("This file has expired on DataMondo. Ask the sender to share it again.") from None
+            if status == 413:
+                raise DataMondoError("This file is larger than DataMondo allows.") from None
+            if status == 415:
+                raise DataMondoError("DataMondo does not accept this type of file.") from None
             if status == 409:
                 raise DataMondoError("This chat action conflicts with a recent update. Refresh and retry.") from None
             raise DataMondoError(f"DataMondo request failed (HTTP {status}).") from None
         except (urllib.error.URLError, TimeoutError, OSError):
             raise DataMondoError("DataMondo is unavailable. Check your connection and try again.") from None
+        if binary:
+            return raw or b""
         if status == 204 or not raw:
             return None
         if "text/event-stream" in content_type.lower():
@@ -141,22 +153,20 @@ class DataMondoApi:
         )
         return result.get("items", [])
 
-    def create_chat(
-        self,
-        workspace: dict[str, Any],
-        title: str,
-        *,
-        project_id: str | None = None,
-        team_id: str | None = None,
-    ) -> dict[str, Any]:
+    def create_chat(self, workspace: dict[str, Any], title: str, *, project_id: str) -> dict[str, Any]:
+        # Create chats exactly as the web app does: always inside a project and
+        # without a team. The web app lists chats project by project and, in its
+        # sidebar, without a team, so a chat with no project or with a team set
+        # would never show up there.
         if workspace.get("scope") != "organization":
             raise DataMondoError("Shared chats require an organization workspace")
+        if not project_id:
+            raise DataMondoError("Choose a project before creating a shared chat")
         return self.request(
             "POST",
             "chat/conversations",
             body={
                 "organization_id": _organization_id(workspace),
-                "team_id": team_id,
                 "project_id": project_id,
                 "title": title,
             },
@@ -169,6 +179,17 @@ class DataMondoApi:
             query={"organization_id": _organization_id(workspace), "team_id": team_id, "limit": 100},
         )
         return result.get("items", [])
+
+    def download_attachment(
+        self, workspace: dict[str, Any], conversation_id: str, message_id: str, index: int, team_id=None
+    ) -> bytes:
+        return self.request(
+            "GET",
+            f"chat/conversations/{conversation_id}/messages/{message_id}/attachments/{int(index)}",
+            query={"organization_id": _organization_id(workspace), "team_id": team_id},
+            headers={"Accept": "*/*"},
+            binary=True,
+        )
 
     def participants(self, workspace: dict[str, Any], conversation_id: str, team_id=None):
         result = self.request(
@@ -204,6 +225,29 @@ class DataMondoApi:
             body={"user_id": user_id, "role": "editor", "share_history": share_history},
         )
 
+    def upload_file(
+        self,
+        workspace: dict[str, Any],
+        project_id: str,
+        filename: str,
+        data: bytes,
+        *,
+        team_id=None,
+    ) -> dict[str, Any]:
+        """Stage one file in the project's upload area; returns its datamondo-upload:// reference."""
+        if not project_id:
+            raise DataMondoError("Files can only be shared in a chat that belongs to a project")
+        result = self.request(
+            "POST",
+            "runtime/attachments",
+            query={"project_id": project_id, "organization_id": _organization_id(workspace), "team_id": team_id},
+            headers={"X-File-Name": filename},
+            raw=data,
+        )
+        if not isinstance(result, dict) or not str(result.get("uri", "")).startswith("datamondo-upload://"):
+            raise DataMondoError("DataMondo did not confirm the file upload.")
+        return {"uri": result["uri"], "filename": result.get("filename") or filename, "mime": result.get("mime")}
+
     def send_human_message(
         self,
         workspace: dict[str, Any],
@@ -212,6 +256,7 @@ class DataMondoApi:
         *,
         team_id=None,
         mentioned_user_ids: list[str] | None = None,
+        files: list[dict[str, Any]] | None = None,
     ):
         # This route mode persists an explicitly shared user message without inference or credits.
         import secrets
@@ -225,6 +270,7 @@ class DataMondoApi:
                 "content": content,
                 "response_mode": "human",
                 "mentioned_user_ids": mentioned_user_ids or [],
+                **({"files": [{k: v for k, v in item.items() if v} for item in files]} if files else {}),
             },
         )
         if not isinstance(result, bytes) or b'"delivery_status":"human_message_saved"' not in result:
