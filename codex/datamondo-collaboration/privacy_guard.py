@@ -1259,6 +1259,19 @@ def evaluate_event(
         except Exception:
             pass
     command_prompt = _normalize_antigravity_user_input(prompt) if host == "antigravity" and isinstance(prompt, str) else prompt
+    # A chat that uses a DataMondo command is connected: only such chats are synced.
+    try:
+        from dm_shared.connected_chats import is_datamondo_command, mark
+
+        if is_datamondo_command(command_prompt):
+            if host == "codex":
+                mark("codex", event.get("session_id"))
+            elif host == "claude":
+                mark("claude-code", event.get("session_id"))
+            elif host == "antigravity":
+                mark("antigravity", event.get("conversationId"))
+    except Exception:
+        pass
     is_dm_last, dm_last_arguments = _dm_last_command(command_prompt if isinstance(command_prompt, str) else "")
     if is_dm_last:
         return _share_last_prompts(

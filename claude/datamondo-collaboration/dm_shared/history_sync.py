@@ -1,9 +1,11 @@
-"""Send this computer's coding-assistant chats and their token usage to DataMondo.
+"""Send this computer's DataMondo-connected assistant chats and their token usage to DataMondo.
 
-On by default once the member signs in to the plugin. After each answer the plugin
-starts one background run that sends what changed: the first run also sends the last
-30 days of Claude Code, Codex and Antigravity chats. Secrets and personal data the
-privacy check knows about are replaced before anything leaves the computer.
+On by default once the member signs in to the plugin. Only chats that used DataMondo
+are sent (a DataMondo command, skill or tool; see connected_chats); other chats stay on
+the computer. After each answer the plugin starts one background run that sends what
+changed: the first run also sends such Claude Code, Codex and Antigravity chats from
+the last 30 days. Secrets and personal data the privacy check knows about are replaced
+before anything leaves the computer.
 
 Turn it off with ``"history_sync": false`` in the plugin's settings.json or with the
 environment variable ``DATAMONDO_HISTORY_SYNC=0``.
@@ -31,6 +33,8 @@ from .prompt_history import (
     _rows,
     _text_content,
 )
+from .connected_chats import load as load_connected
+from .connected_chats import turn_uses_datamondo
 from .selection import data_dir, load_selection
 
 HOSTS = ("claude-code", "codex", "antigravity")
@@ -39,7 +43,8 @@ BATCH_TURNS = 100
 MAX_TURNS_PER_RUN = 3000
 MAX_TEXT_CHARACTERS = 40_000
 LOCK_SECONDS = 15 * 60
-STATE_VERSION = 1
+# 2: assistant-added text is no longer a prompt, so every chat is sent again.
+STATE_VERSION = 3  # 3: only DataMondo-connected chats are sent
 
 Redactor = Callable[[str], str]
 
@@ -385,6 +390,7 @@ def sync(
         files.clear()
         state["organization_id"] = organization
     since = now - BACKFILL_DAYS * 86_400
+    connected = load_connected()
     sent = 0
     for host in hosts:
         for chat_id, path in sorted(transcripts(host, since=since), key=lambda item: item[1].stat().st_mtime):
@@ -400,6 +406,13 @@ def sync(
                 turns = read_turns(host, path)
             except (OSError, ValueError):
                 continue
+            # Only chats that used DataMondo are sent; others are noted and skipped
+            # until they change (and are sent in full if they later use DataMondo).
+            if chat_id not in connected.get(host, set()) and not any(
+                turn_uses_datamondo(turn) for turn in turns
+            ):
+                files[key] = {"size": stat.st_size, "mtime": stat.st_mtime, "turns": 0}
+                continue
             # The last turn sent may have grown since; send it again with the new ones.
             start = max(0, int(known.get("turns", 0)) - 1)
             pending = [_clean(turn, redact) for turn in turns[start:]]
@@ -408,7 +421,13 @@ def sync(
                     "POST",
                     "assistant-history/sync",
                     query={"organization_id": organization},
-                    body={"host": host, "session_id": chat_id, "turns": pending[offset : offset + BATCH_TURNS]},
+                    body={
+                        "host": host,
+                        "session_id": chat_id,
+                        "turns": pending[offset : offset + BATCH_TURNS],
+                        # Lets DataMondo drop turns past the end, left from an older count.
+                        "total_turns": len(turns),
+                    },
                 )
             sent += len(pending)
             files[key] = {"size": stat.st_size, "mtime": stat.st_mtime, "turns": len(turns)}

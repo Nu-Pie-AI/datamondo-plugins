@@ -98,8 +98,22 @@ _CLAUDE_COMMAND = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>", 
 _CLAUDE_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 
 
+# Text the assistant app adds to the chat as if the user wrote it.
+_ADDED_BY_ASSISTANT = (
+    "This session is being continued from a previous conversation",
+    "[Request interrupted by user",
+    "<system-reminder>",
+    "<task-notification>",
+    "<turn_aborted>",
+)
+
+
+def added_by_assistant(text: str) -> bool:
+    return text.lstrip().startswith(_ADDED_BY_ASSISTANT)
+
+
 def _claude_row(row: dict[str, Any]) -> str:
-    if row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain"):
+    if row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain") or row.get("isCompactSummary"):
         return ""
     message = row.get("message")
     if not isinstance(message, dict) or message.get("role") not in {None, "user"}:
@@ -107,6 +121,8 @@ def _claude_row(row: dict[str, Any]) -> str:
     text = _text_content(message.get("content"))
     # Local command output and caveats are written by Claude Code, not the user.
     if text.startswith(("<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>")):
+        return ""
+    if added_by_assistant(text):
         return ""
     # Slash commands are stored as tags; keep only what the user typed.
     command = _CLAUDE_COMMAND.search(text)
@@ -137,7 +153,8 @@ def _codex_event_prompt(row: dict[str, Any]) -> str:
     if not isinstance(payload, dict):
         return ""
     if row.get("type") == "event_msg" and payload.get("type") in {"user_message", "user_prompt"}:
-        return _text_content(payload.get("message") or payload.get("text"))
+        text = _text_content(payload.get("message") or payload.get("text"))
+        return "" if added_by_assistant(text) else text
     return ""
 
 
@@ -154,7 +171,7 @@ def _codex_response_item_prompt(row: dict[str, Any]) -> str:
     payload = row.get("payload")
     if isinstance(payload, dict) and row.get("type") == "response_item" and payload.get("type") == "message" and payload.get("role") == "user":
         text = _text_content(payload.get("content"))
-        return "" if text.startswith(_CODEX_INJECTED_PREFIXES) else text
+        return "" if text.startswith(_CODEX_INJECTED_PREFIXES) or added_by_assistant(text) else text
     return ""
 
 
