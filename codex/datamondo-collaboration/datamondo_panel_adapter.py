@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget, QFrame
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget, QFrame
 
 from datamondo_panel import QSS, ChatSummary, DataMondoPanel, Message
 
@@ -35,6 +35,8 @@ class ChatWindow(DataMondoPanel):
     quit_requested = Signal()
     google_sign_in_requested = Signal()
     microsoft_sign_in_requested = Signal()
+    email_code_requested = Signal(str)
+    email_code_submitted = Signal(str, str)
     chat_selected = Signal(str)
     workspace_changed = Signal(str)
     project_changed = Signal(str)
@@ -144,6 +146,33 @@ class ChatWindow(DataMondoPanel):
         self.google_sign_in.clicked.connect(self.google_sign_in_requested)
         self.microsoft_sign_in.clicked.connect(self.microsoft_sign_in_requested)
 
+        # Email sign-in: send a six-digit code, then enter it here.
+        self.email_or = QLabel("or sign in with an email code")
+        self.email_or.setObjectName("gateText")
+        self.email_or.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.email_or.setWordWrap(True)
+        self.email_input = QLineEdit()
+        self.email_input.setPlaceholderText("you@company.com")
+        self.email_input.setMaxLength(320)
+        self.email_send = QPushButton("Email me a code")
+        self.email_send.setObjectName("secondary")
+        self.code_input = QLineEdit()
+        self.code_input.setPlaceholderText("6-digit code")
+        self.code_input.setMaxLength(6)
+        self.code_submit = QPushButton("Sign in")
+        self.code_submit.setObjectName("send")
+        for widget in (self.email_or, self.email_input, self.email_send, self.code_input, self.code_submit):
+            if isinstance(widget, (QPushButton, QLineEdit)):
+                widget.setMinimumHeight(38)
+            if isinstance(widget, QPushButton):
+                widget.setCursor(Qt.CursorShape.PointingHandCursor)
+            v.addWidget(widget)
+        self._email_code_sent = False
+        self.email_send.clicked.connect(self._request_email_code)
+        self.email_input.returnPressed.connect(self._request_email_code)
+        self.code_submit.clicked.connect(self._submit_email_code)
+        self.code_input.returnPressed.connect(self._submit_email_code)
+
         self.gate_workspace_label = QLabel("Workspace")
         self.gate_workspace_label.setObjectName("gateText")
         self.gate_workspace = QComboBox()
@@ -161,6 +190,25 @@ class ChatWindow(DataMondoPanel):
         outer.addLayout(row)
         outer.addStretch(2)
         main_layout.insertWidget(index, self.gate, 1)
+
+    def _request_email_code(self):
+        email = self.email_input.text().strip()
+        if email:
+            self.email_code_requested.emit(email)
+
+    def _submit_email_code(self):
+        code = self.code_input.text().strip()
+        if code:
+            self.email_code_submitted.emit(self.email_input.text().strip(), code)
+
+    def show_email_code_entry(self, sent):
+        """After a code is emailed, show the code box; ``False`` goes back to the email."""
+        self._email_code_sent = bool(sent)
+        if not sent:
+            self.code_input.clear()
+        self._refresh_gate()
+        if sent:
+            self.code_input.setFocus()
 
     def _gate_project_activated(self, index):
         name = self.gate_project.itemData(index)
@@ -180,6 +228,12 @@ class ChatWindow(DataMondoPanel):
             widget.setVisible(not (signing_in or choosing))
         self.google_sign_in.setVisible(signing_in)
         self.microsoft_sign_in.setVisible(signing_in)
+        self.email_or.setVisible(signing_in)
+        self.email_input.setVisible(signing_in)
+        self.email_send.setVisible(signing_in)
+        self.email_send.setText("Send a new code" if self._email_code_sent else "Email me a code")
+        self.code_input.setVisible(signing_in and self._email_code_sent)
+        self.code_submit.setVisible(signing_in and self._email_code_sent)
         many_workspaces = choosing and len(self._workspace_names) > 1
         self.gate_workspace_label.setVisible(many_workspaces)
         self.gate_workspace.setVisible(many_workspaces)

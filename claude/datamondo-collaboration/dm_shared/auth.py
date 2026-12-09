@@ -1,12 +1,15 @@
-"""First-party Google/Microsoft desktop OAuth using a loopback callback."""
+"""First-party desktop sign-in: Google/Microsoft OAuth with a loopback callback, or an
+emailed six-digit code."""
 
 from __future__ import annotations
 
 import hmac
 import json
+import re
 import secrets
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -130,6 +133,90 @@ def _exchange_code(base: str, code: str, state: str) -> dict:
     except Exception:
         # Never expose raw provider or API errors, response bodies, codes, or tokens.
         raise DataMondoError("DataMondo could not complete desktop sign-in. Try again.") from None
+
+
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_CODE = re.compile(r"^[0-9]{6}$")
+_UUID = re.compile(r"^[0-9a-fA-F-]{36}$")
+
+
+def _post_json(base: str, path: str, payload: dict) -> dict:
+    request = urllib.request.Request(
+        f"{base}/api/v1/auth/{path}",
+        data=json.dumps(payload, separators=(",", ":")).encode(),
+        method="POST",
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # The API's own short messages ("The verification code is incorrect") are safe
+        # to show; anything else gets a generic message.
+        detail = ""
+        try:
+            body = json.loads(exc.read(4096).decode("utf-8", errors="ignore"))
+            detail = body.get("detail") if isinstance(body, dict) else ""
+        except Exception:
+            detail = ""
+        if isinstance(detail, str) and 0 < len(detail) <= 200 and 400 <= exc.code < 600:
+            raise DataMondoError(detail) from None
+        if exc.code == 429:
+            raise DataMondoError("Too many attempts. Wait a few minutes and try again.") from None
+        raise DataMondoError("DataMondo could not complete email sign-in. Try again.") from None
+    except Exception:
+        raise DataMondoError("DataMondo could not complete email sign-in. Try again.") from None
+
+
+def send_email_code(email: str, *, base_url: str | None = None) -> str:
+    """Email a six-digit sign-in code. Returns the challenge id needed to verify it."""
+    email = (email or "").strip()
+    if not _EMAIL.fullmatch(email) or len(email) > 320:
+        raise DataMondoError("Enter a valid email address")
+    result = _post_json(
+        _api_base(base_url),
+        "email-otp/send",
+        {"email": email, "purpose": "sign-in", "client": "desktop"},
+    )
+    challenge = result.get("challengeId")
+    if not isinstance(challenge, str) or not _UUID.fullmatch(challenge):
+        raise DataMondoError("DataMondo could not send the sign-in code. Try again.")
+    return challenge
+
+
+def sign_in_with_email_code(
+    email: str, challenge_id: str, code: str, *, base_url: str | None = None
+) -> dict:
+    """Verify an emailed code and store the desktop session like OAuth sign-in does."""
+    email = (email or "").strip()
+    code = (code or "").strip().replace(" ", "")
+    if not _CODE.fullmatch(code):
+        raise DataMondoError("Enter the 6-digit code from the email")
+    if not _UUID.fullmatch(challenge_id or ""):
+        raise DataMondoError("Request a new code and try again")
+    base = _api_base(base_url)
+    result = _post_json(
+        base,
+        "email-otp/verify",
+        {
+            "email": email,
+            "purpose": "sign-in",
+            "client": "desktop",
+            "challenge_id": challenge_id,
+            "code": code,
+        },
+    )
+    token = result.get("access_token")
+    if not isinstance(token, str) or not token.startswith("dm_desk_"):
+        raise DataMondoError("DataMondo returned an invalid desktop session")
+    DataMondoApi(base, token_getter=lambda: token, clear_on_unauthorized=False).session()
+    store_bearer(token)
+    user = result.get("user") if isinstance(result.get("user"), dict) else {}
+    return {key: value for key, value in user.items() if key in {"email", "displayName"}}
 
 
 def sign_out(api: DataMondoApi | None = None) -> None:

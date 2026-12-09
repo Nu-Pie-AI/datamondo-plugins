@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QCheckBox
 
 from datamondo_panel_adapter import ChatWindow, QSS
 from dm_shared.api import DataMondoApi, DataMondoError
-from dm_shared.auth import sign_in, sign_out
+from dm_shared.auth import send_email_code, sign_in, sign_in_with_email_code, sign_out
 from dm_shared.codex_threads import list_codex_threads
 from dm_shared.credentials import delete_bearer, read_bearer
 from dm_shared.codex_sessions import list_codex_sessions
@@ -82,6 +82,9 @@ class SharedChatWindow(ChatWindow):
 
         self.google_sign_in_requested.connect(lambda: self._start_login("google"))
         self.microsoft_sign_in_requested.connect(lambda: self._start_login("microsoft"))
+        self.email_code_requested.connect(self._send_email_code)
+        self.email_code_submitted.connect(self._verify_email_code)
+        self._email_challenge: tuple[str, str] | None = None
         self.sign_out_requested.connect(self._sign_out)
         self.quit_requested.connect(self._quit_panel)
         self.workspace_changed.connect(self._workspace_changed)
@@ -370,6 +373,44 @@ class SharedChatWindow(ChatWindow):
 
         self.set_status(f"Starting {provider.title()} sign-in…", syncing=True)
         threading.Thread(target=worker, daemon=True).start()
+
+    def _send_email_code(self, email: str):
+        def worker():
+            try:
+                challenge = send_email_code(email)
+                self._queue.put(("ok", (email, challenge), self._email_code_sent, None, True))
+            except Exception as exc:
+                self._queue.put(("error", self._safe_error(exc), None, None, True))
+
+        self.set_status("Sending a sign-in code…", syncing=True)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _email_code_sent(self, sent):
+        self._email_challenge = sent
+        self.show_email_code_entry(True)
+        self.set_status(f"Code sent to {sent[0]}. It expires in 10 minutes.")
+
+    def _verify_email_code(self, email: str, code: str):
+        challenge = self._email_challenge
+        if not challenge or challenge[0].casefold() != email.strip().casefold():
+            self.show_email_code_entry(False)
+            self.set_status("Request a code for this email first.")
+            return
+
+        def worker():
+            try:
+                profile = sign_in_with_email_code(challenge[0], challenge[1], code)
+                self._queue.put(("ok", profile, self._after_email_login, None, True))
+            except Exception as exc:
+                self._queue.put(("error", self._safe_error(exc), None, None, True))
+
+        self.set_status("Signing in…", syncing=True)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _after_email_login(self, profile):
+        self._email_challenge = None
+        self.show_email_code_entry(False)
+        self._after_login(profile)
 
     def _after_login(self, _profile):
         try:
