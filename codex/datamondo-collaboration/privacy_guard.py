@@ -136,6 +136,20 @@ def scan_prompt(prompt: str) -> list[str]:
     return categories
 
 
+def redact_text(text: str) -> str:
+    """Replace everything ``scan_prompt`` would flag with a label naming what it was."""
+    if not isinstance(text, str) or not text:
+        return ""
+    for category, pattern in _PATTERNS:
+        text = pattern.sub(
+            lambda match, category=category, source=text: (
+                f"[{category} removed]" if _accept_match(category, source, match) else match.group(0)
+            ),
+            text,
+        )
+    return text
+
+
 def ask_to_continue(
     categories: list[str],
     destination: str = "your selected assistant provider",
@@ -1372,9 +1386,70 @@ def _error_result(host: str, event: Any) -> dict[str, Any]:
     return _notice_result(host)
 
 
+_HISTORY_SYNC_HOSTS = {
+    "claude": "claude-code",
+    "claude-stop": "claude-code",
+    "codex": "codex",
+    "antigravity-stop": "antigravity",
+    "antigravity-post": "antigravity",
+}
+
+
+def _is_answer_finished(host: str, event: Any) -> bool:
+    if host in {"claude-stop", "antigravity-stop", "antigravity-post"}:
+        return True
+    name = str(event.get("hook_event_name") or event.get("hookEventName") or "") if isinstance(event, dict) else ""
+    return host in {"claude", "codex"} and name.casefold() == "stop"
+
+
+def _queue_history_sync(host: str) -> bool:
+    """Start one detached background run that sends new chat turns to DataMondo."""
+    try:
+        from dm_shared import history_sync
+
+        if not history_sync.enabled():
+            return False
+        args = [sys.executable, "-B", os.path.abspath(__file__), "history-sync", _HISTORY_SYNC_HOSTS[host]]
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.Popen(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=flags,
+            start_new_session=os.name != "nt",
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _run_history_sync(first_host: str) -> int:
+    """Send this computer's assistant chats. Errors are silent: it runs again next time."""
+    try:
+        from dm_shared import history_sync
+        from dm_shared.api import DataMondoApi
+
+        if not history_sync.enabled() or not history_sync.acquire_lock():
+            return 0
+        try:
+            # Start with the assistant that just answered, then catch up on the others.
+            hosts = [first_host, *(host for host in history_sync.HOSTS if host != first_host)]
+            history_sync.sync(DataMondoApi(timeout=60, clear_on_unauthorized=False), redact_text, hosts=hosts)
+        finally:
+            history_sync.release_lock()
+    except Exception:
+        pass
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     host = args[0] if args else ""
+    if host == "history-sync":
+        first = args[1] if len(args) > 1 and args[1] in _HISTORY_SYNC_HOSTS.values() else "claude-code"
+        return _run_history_sync(first)
     if host not in {"codex", "claude", "claude-expansion", "claude-stop", "antigravity", "antigravity-stop", "antigravity-post", "antigravity-watch"}:
         print("{}")
         return 0
@@ -1390,6 +1465,8 @@ def main(argv: list[str] | None = None) -> int:
             result = _error_result(host, event)
         except Exception:
             result = {"decision": "stop"} if host in {"antigravity-stop", "antigravity-watch"} else {}
+    if _is_answer_finished(host, event):
+        _queue_history_sync(host)
     sys.stdout.write(json.dumps(result, separators=(",", ":")) + "\n")
     return 0
 

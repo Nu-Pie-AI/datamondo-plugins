@@ -1,7 +1,7 @@
 {
   "plugin": "claude-code",
-  "version": "0.2.16",
+  "version": "0.2.17",
   "api_url": "https://datamondo-api-development-v2-497586003231.us-central1.run.app",
-  "commit": "ea07a9131a262966eea5b4f82a86b6e16d29570f",
+  "commit": "43dd2a62e143c7f88d411696cec79eb10612b10d",
   "uncommitted_changes": false
 }

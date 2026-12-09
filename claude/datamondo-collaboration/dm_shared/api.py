@@ -1,4 +1,8 @@
-"""Small DataMondo first-party API client. Prompts are sent only by explicit chat actions."""
+"""Small DataMondo first-party API client.
+
+Prompts reach shared chats only through explicit chat actions. Chat history sync
+(dm_shared/history_sync.py) sends assistant chats to the organization separately.
+"""
 
 from __future__ import annotations
 

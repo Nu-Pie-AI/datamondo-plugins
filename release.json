@@ -2,14 +2,14 @@
   "marketplace": "datamondo",
   "plugin": "datamondo-collaboration",
   "claude_code": {
-    "version": "0.2.16",
-    "zip_sha256": "df4df8a7b0c70a6b4e71f0dfcab1ca6c813ff724f91e8022f94b33e462c7b4f9"
+    "version": "0.2.17",
+    "zip_sha256": "43c5fb8fb939e922f852e377e65cc83b1f9e66d4ee2b2cacf5874e1a5ef620d0"
   },
   "codex": {
-    "version": "0.1.15",
-    "zip_sha256": "736c481101939089026abe0dd6ffe6ea9c1b9e814a2fe88726bec19c9b0aa123"
+    "version": "0.1.16",
+    "zip_sha256": "9e89e05d078700e00d1130a06abfce20745de5851be26db380dff53a0152827d"
   },
   "api_url": "https://datamondo-api-development-v2-497586003231.us-central1.run.app",
   "source_repo": "Nu-Pie-AI/DataMondo",
-  "source_commit": "ea07a9131a262966eea5b4f82a86b6e16d29570f"
+  "source_commit": "43dd2a62e143c7f88d411696cec79eb10612b10d"
 }
