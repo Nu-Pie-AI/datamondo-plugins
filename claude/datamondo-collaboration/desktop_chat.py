@@ -36,7 +36,7 @@ from dm_shared.reply_sync import (
     select_codex_session,
 )
 from dm_shared.selection import clear_selection, load_selection, save_selection
-from dm_shared.bridge import MAX_SHARED_FILES, default_download_folder, read_shared_file
+from dm_shared.bridge import MAX_SHARED_FILES, PERSONAL_CHAT_INVITE, default_download_folder, read_shared_file
 
 
 def visible_workspaces(workspaces: list[dict]) -> list[dict]:
@@ -378,14 +378,14 @@ class SharedChatWindow(ChatWindow):
         def worker():
             try:
                 challenge = send_email_code(email)
-                self._queue.put(("ok", (email, challenge), self._email_code_sent, None, True))
+                self._queue.put(("ok", (email, challenge), self._on_email_code_sent, None, True))
             except Exception as exc:
                 self._queue.put(("error", self._safe_error(exc), None, None, True))
 
         self.set_status("Sending a sign-in code…", syncing=True)
         threading.Thread(target=worker, daemon=True).start()
 
-    def _email_code_sent(self, sent):
+    def _on_email_code_sent(self, sent):
         self._email_challenge = sent
         self.show_email_code_entry(True)
         self.set_status(f"Code sent to {sent[0]}. It expires in 10 minutes.")
@@ -650,6 +650,8 @@ class SharedChatWindow(ChatWindow):
             preview = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", preview)
             preview = re.sub(r"[*_~`]+", "", preview)
             preview = re.sub(r"\s+", " ", preview).strip()
+            if chat.get("kind") == "personal":
+                preview = "Personal · only you" + (f" · {preview}" if preview else "")
             unread = bool(
                 chat.get("is_unread")
                 or chat.get("unread")
@@ -969,6 +971,9 @@ class SharedChatWindow(ChatWindow):
             QMessageBox.information(self, "Choose a chat", "Select a chat before inviting a teammate.")
             return
         api, workspace, chat, team_id = self.api, self.current_workspace, self.current_chat, self.current_team_id
+        if chat.get("kind") == "personal":
+            QMessageBox.information(self, "Personal chat", PERSONAL_CHAT_INVITE)
+            return
 
         def load_invitable():
             people = api.teammates(workspace, team_id)

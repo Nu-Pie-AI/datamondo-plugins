@@ -20,6 +20,11 @@ NO_CHAT_SELECTED = (
     "choose a project, then pick or create a chat and invite the people you work with."
 )
 
+PERSONAL_CHAT_INVITE = (
+    "This is a personal chat: only you can be in it, so teammates cannot be invited or mentioned here. "
+    "To work with teammates, create a new chat in DataMondo (/open-datamondo, then New chat) and invite them there."
+)
+
 
 def _api() -> DataMondoApi:
     return DataMondoApi()
@@ -191,6 +196,8 @@ def read_active_chat(limit: int = 40) -> list[dict[str, Any]]:
 def _resolve_mentions(api: DataMondoApi, workspace, chat, selection, handles: list[str], content: str) -> tuple[list[str], str]:
     if not handles:
         return [], content
+    if chat.get("kind") == "personal":
+        raise DataMondoError(PERSONAL_CHAT_INVITE)
     participants = api.participants(workspace, chat["id"], selection.get("team_id") or None)
     resolved: list[str] = []
     canonical_content = content

@@ -81,6 +81,7 @@ class DataMondoApi:
                 raw = response.read()
         except urllib.error.HTTPError as exc:
             status = exc.code
+            detail = _short_detail(exc) if status == 422 else ""
             exc.close()
             if status == 401:
                 if self._clear_on_unauthorized:
@@ -109,6 +110,8 @@ class DataMondoApi:
                 raise DataMondoError("DataMondo does not accept this type of file.") from None
             if status == 409:
                 raise DataMondoError("This chat action conflicts with a recent update. Refresh and retry.") from None
+            if detail:
+                raise DataMondoError(detail) from None
             raise DataMondoError(f"DataMondo request failed (HTTP {status}).") from None
         except (urllib.error.URLError, TimeoutError, OSError):
             raise DataMondoError("DataMondo is unavailable. Check your connection and try again.") from None
@@ -281,6 +284,26 @@ class DataMondoApi:
             raise DataMondoError(
                 "DataMondo did not confirm saving this message. Check the shared chat before retrying."
             )
+
+
+def _short_detail(error) -> str:
+    """The server's own one-line reason for a refused request, when it sent one.
+
+    Only a short plain string is used (for example "Personal chats cannot have
+    other participants"); validation lists and long bodies are ignored.
+    """
+    try:
+        body = json.loads(error.read(4096).decode("utf-8"))
+    except Exception:
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    # DataMondo wraps errors as {"error": {"message": ...}}; plain FastAPI uses {"detail": ...}.
+    wrapped = body.get("error")
+    detail = wrapped.get("message") if isinstance(wrapped, dict) else body.get("detail")
+    if isinstance(detail, str) and 0 < len(detail) <= 200 and "\n" not in detail:
+        return detail.strip()
+    return ""
 
 
 def _organization_id(workspace: dict[str, Any]) -> str | None:
