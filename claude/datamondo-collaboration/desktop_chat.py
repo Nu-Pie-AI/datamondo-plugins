@@ -36,7 +36,14 @@ from dm_shared.reply_sync import (
     select_codex_session,
 )
 from dm_shared.selection import clear_selection, load_selection, save_selection
-from dm_shared.bridge import MAX_SHARED_FILES, PERSONAL_CHAT_INVITE, default_download_folder, read_shared_file
+from dm_shared.bridge import (
+    MAX_SHARED_FILES,
+    PERSONAL_CHAT_CONVERT,
+    PERSONAL_CHAT_NO_PROJECT,
+    PERSONAL_CHAT_PRIVATE,
+    default_download_folder,
+    read_shared_file,
+)
 
 
 def visible_workspaces(workspaces: list[dict]) -> list[dict]:
@@ -970,10 +977,41 @@ class SharedChatWindow(ChatWindow):
         if self.api is None or self.current_workspace is None or self.current_chat is None:
             QMessageBox.information(self, "Choose a chat", "Select a chat before inviting a teammate.")
             return
-        api, workspace, chat, team_id = self.api, self.current_workspace, self.current_chat, self.current_team_id
+        chat = self.current_chat
         if chat.get("kind") == "personal":
-            QMessageBox.information(self, "Personal chat", PERSONAL_CHAT_INVITE)
+            self._invite_from_personal(chat)
             return
+        self._open_invite(chat)
+
+    def _invite_from_personal(self, chat):
+        """Personal chats are owner-only; inviting turns them into a shared copy first."""
+        if chat.get("is_private"):
+            QMessageBox.information(self, "Private chat", PERSONAL_CHAT_PRIVATE)
+            return
+        if not chat.get("project_id"):
+            QMessageBox.information(self, "Personal chat", PERSONAL_CHAT_NO_PROJECT)
+            return
+        answer = QMessageBox.question(
+            self, "Turn into a shared chat", PERSONAL_CHAT_CONVERT,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        api, workspace = self.api, self.current_workspace
+        self._run_async(
+            lambda: api.share_personal_chat(workspace, chat),
+            "Turning this chat into a shared chat…",
+            self._shared_copy_ready,
+        )
+
+    def _shared_copy_ready(self, shared):
+        self._created_chat(shared)
+        self.set_status(f"Now a shared chat: {shared.get('title', 'Shared chat')}. Choose who to invite.")
+        self._open_invite(shared)
+
+    def _open_invite(self, chat):
+        api, workspace = self.api, self.current_workspace
+        team_id = chat.get("team_id") or None
 
         def load_invitable():
             people = api.teammates(workspace, team_id)

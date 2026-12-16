@@ -21,8 +21,22 @@ NO_CHAT_SELECTED = (
 )
 
 PERSONAL_CHAT_INVITE = (
-    "This is a personal chat: only you can be in it, so teammates cannot be invited or mentioned here. "
-    "To work with teammates, create a new chat in DataMondo (/open-datamondo, then New chat) and invite them there."
+    "This is a personal chat: only you can be in it, so teammates cannot be mentioned here. "
+    "To bring teammates in, open DataMondo (/open-datamondo) and use Invite teammate: it turns this chat into a "
+    "shared chat with its messages and invites them there."
+)
+PERSONAL_CHAT_PRIVATE = (
+    "This personal chat is private, so it cannot be turned into a shared chat. "
+    "Create a new chat (New chat) and invite teammates there."
+)
+PERSONAL_CHAT_NO_PROJECT = (
+    "This personal chat is not in a project, so it cannot be turned into a shared chat. "
+    "Create a new chat inside a project and invite teammates there."
+)
+PERSONAL_CHAT_CONVERT = (
+    "Invite a teammate into this personal chat?\n\n"
+    "DataMondo will turn it into a shared chat in this project, with its messages, and invite them there. "
+    "Your personal chat stays as it was."
 )
 
 

@@ -187,6 +187,23 @@ class DataMondoApi:
         )
         return result.get("items", [])
 
+    def share_personal_chat(self, workspace: dict[str, Any], chat: dict[str, Any]) -> dict[str, Any]:
+        """Make (or reopen) the shared copy of a personal chat, with all its messages.
+
+        The personal chat itself stays as it is; asking again returns the same copy.
+        """
+        return self.request(
+            "POST",
+            "chat/conversations/from-session",
+            body={
+                "organization_id": _organization_id(workspace),
+                "team_id": chat.get("team_id"),
+                "project_id": chat.get("project_id"),
+                "source_session_id": str(chat["id"]),
+                "title": str(chat.get("title") or "Shared chat")[:200],
+            },
+        )
+
     def download_attachment(
         self, workspace: dict[str, Any], conversation_id: str, message_id: str, index: int, team_id=None
     ) -> bytes:

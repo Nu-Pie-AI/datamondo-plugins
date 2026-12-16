@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "datamondo-collaboration",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "description": "Local privacy checks and explicit DataMondo shared-chat actions for coding assistants.",
   "author": { "name": "DataMondo" },
   "extensions": {

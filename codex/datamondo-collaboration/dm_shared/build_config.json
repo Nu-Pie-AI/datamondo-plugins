@@ -1,7 +1,7 @@
 {
   "plugin": "codex",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "api_url": "https://datamondo-api-development-v2-497586003231.us-central1.run.app",
-  "commit": "e498fce8c364c21f428b2363c2239261554924e6",
+  "commit": "dfac9c57c94c66d746c37db359e5d649665fe87d",
   "uncommitted_changes": false
 }
