@@ -44,7 +44,8 @@ def personal_command(prompt: Any) -> bool | None:
     """True for /dm-personal, False for /dm-personal off, None for any other prompt."""
     if not isinstance(prompt, str):
         return None
-    match = _COMMAND.match(prompt)
+    # The Codex app may send the command formatted as code: `/dm-personal`.
+    match = _COMMAND.match(prompt.strip().strip("`").strip())
     if not match:
         return None
     return (match.group(1) or "on").lower() == "on"
