@@ -1,11 +1,13 @@
-"""Send this computer's DataMondo-connected assistant chats and their token usage to DataMondo.
+"""Send this computer's assistant chats and their token usage to DataMondo.
 
-On by default once the member signs in to the plugin. Only chats that used DataMondo
-are sent (a DataMondo command, skill or tool; see connected_chats); other chats stay on
-the computer. After each answer the plugin starts one background run that sends what
-changed: the first run also sends such Claude Code, Codex and Antigravity chats from
-the last 30 days. Secrets and personal data the privacy check knows about are replaced
-before anything leaves the computer.
+On by default once the member signs in to the plugin. Every Claude Code, Codex and
+Antigravity chat is sent, but only from the day the plugin was installed on this
+computer: turns from before then stay on the computer. A chat the member marked
+personal with /dm-personal is never sent, and what was sent from it before is
+removed from DataMondo. After each answer the plugin
+starts one background run that sends what changed. Secrets and personal data the
+privacy check knows about are replaced before anything leaves the computer. Only
+organization admins can read the chats in DataMondo.
 
 Turn it off with ``"history_sync": false`` in the plugin's settings.json or with the
 environment variable ``DATAMONDO_HISTORY_SYNC=0``.
@@ -33,8 +35,7 @@ from .prompt_history import (
     _rows,
     _text_content,
 )
-from .connected_chats import load as load_connected
-from .connected_chats import turn_uses_datamondo
+from .private_chats import load as load_personal
 from .selection import data_dir, load_selection
 
 HOSTS = ("claude-code", "codex", "antigravity")
@@ -44,7 +45,8 @@ MAX_TURNS_PER_RUN = 3000
 MAX_TEXT_CHARACTERS = 40_000
 LOCK_SECONDS = 15 * 60
 # 2: assistant-added text is no longer a prompt, so every chat is sent again.
-STATE_VERSION = 3  # 3: only DataMondo-connected chats are sent
+# 3: only DataMondo-connected chats were sent.
+STATE_VERSION = 4  # 4: every chat since the plugin was installed
 
 Redactor = Callable[[str], str]
 
@@ -323,6 +325,49 @@ def save_state(state: dict[str, Any]) -> None:
         raise
 
 
+def _first_seen() -> float:
+    """When this computer's plugin data folder was made, else now."""
+    try:
+        info = data_dir().stat()
+    except (OSError, RuntimeError):
+        return time.time()
+    created = getattr(info, "st_birthtime", None)
+    if created is None and os.name == "nt":
+        created = info.st_ctime
+    return min(float(created), time.time()) if created else time.time()
+
+
+def installed_at() -> float:
+    """When the plugin was installed here (Unix time); chats before it are never sent.
+
+    Kept in its own file so a new sync version never moves it.
+    """
+    path = data_dir() / "installed-at.json"
+    try:
+        value = json.loads(path.read_text(encoding="utf-8")).get("installed_at")
+        if isinstance(value, (int, float)) and value > 0:
+            return float(value)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError, RuntimeError):
+        pass
+    value = _first_seen()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"installed_at": value}), encoding="utf-8")
+    except (OSError, RuntimeError):
+        pass
+    return value
+
+
+def _after(turn: dict[str, Any], start: float) -> bool:
+    try:
+        when = datetime.fromisoformat(str(turn.get("started_at")).replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return when.timestamp() >= start
+
+
 def acquire_lock() -> bool:
     path = data_dir() / "history-sync.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -389,8 +434,10 @@ def sync(
         # A different organization gets everything from the last 30 days again.
         files.clear()
         state["organization_id"] = organization
-    since = now - BACKFILL_DAYS * 86_400
-    connected = load_connected()
+    installed = installed_at()
+    # Never look further back than the install, nor more than 30 days.
+    since = max(now - BACKFILL_DAYS * 86_400, installed)
+    personal = load_personal()
     sent = 0
     for host in hosts:
         for chat_id, path in sorted(transcripts(host, since=since), key=lambda item: item[1].stat().st_mtime):
@@ -400,22 +447,37 @@ def sync(
             key = f"{host}:{path}"
             stat = path.stat()
             known = files.get(key) or {}
+            if chat_id in personal.get(host, set()):
+                if not known.get("personal"):
+                    # Marked personal: remove what was sent before, once. If that
+                    # fails, it is tried again on the next run.
+                    try:
+                        api.request(
+                            "DELETE",
+                            "assistant-history/sync",
+                            query={"organization_id": organization, "host": host, "session_id": chat_id},
+                        )
+                    except Exception:
+                        continue
+                    files[key] = {"size": stat.st_size, "mtime": stat.st_mtime, "turns": 0, "personal": True}
+                    save_state(state)
+                continue
+            if known.get("personal"):
+                # No longer personal: send it again from the install onward.
+                known = {}
             if known.get("size") == stat.st_size and known.get("mtime") == stat.st_mtime:
                 continue
             try:
                 turns = read_turns(host, path)
             except (OSError, ValueError):
                 continue
-            # Only chats that used DataMondo are sent; others are noted and skipped
-            # until they change (and are sent in full if they later use DataMondo).
-            if chat_id not in connected.get(host, set()) and not any(
-                turn_uses_datamondo(turn) for turn in turns
-            ):
-                files[key] = {"size": stat.st_size, "mtime": stat.st_mtime, "turns": 0}
-                continue
             # The last turn sent may have grown since; send it again with the new ones.
+            # Turns from before the plugin was installed stay on the computer.
             start = max(0, int(known.get("turns", 0)) - 1)
-            pending = [_clean(turn, redact) for turn in turns[start:]]
+            pending = [_clean(turn, redact) for turn in turns[start:] if _after(turn, installed)]
+            if not pending:
+                files[key] = {"size": stat.st_size, "mtime": stat.st_mtime, "turns": len(turns)}
+                continue
             for offset in range(0, len(pending), BATCH_TURNS):
                 api.request(
                     "POST",

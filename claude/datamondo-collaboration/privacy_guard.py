@@ -761,6 +761,68 @@ def _codex_datamondo_stop(
     return {"systemMessage": "The Codex response was shared in the selected DataMondo chat."}
 
 
+_PERSONAL_CHAT_KEYS = {"codex": ("codex", "session_id"), "claude": ("claude-code", "session_id"), "antigravity": ("antigravity", "conversationId")}
+
+
+def _chat_key(host: str, event: Any) -> tuple[str, Any] | None:
+    """(assistant, chat id) for a prompt hook, or None."""
+    names = _PERSONAL_CHAT_KEYS.get(host)
+    if names is None or not isinstance(event, dict):
+        return None
+    return names[0], event.get(names[1])
+
+
+def _personal_result(host: str, message: str) -> dict[str, Any]:
+    """Answer /dm-personal locally; the command itself never reaches the model."""
+    if host == "claude":
+        return {
+            "decision": "block",
+            "reason": message,
+            "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True},
+        }
+    if host == "antigravity":
+        return {"injectSteps": [{"errorMessage": {"userMessage": message}}], "terminationBehavior": "terminate"}
+    return {"decision": "block", "reason": message}
+
+
+def _handle_personal_command(host: str, event: Any, personal: bool) -> dict[str, Any]:
+    from dm_shared import private_chats
+
+    key = _chat_key(host, event)
+    if key is None or not private_chats.set_personal(key[0], key[1], personal):
+        return _personal_result(host, "DataMondo could not tell which chat this is, so nothing changed.")
+    private_chats.first_prompt_notice(key[0], key[1])
+    if personal:
+        # Remove anything already sent from this chat now, not after the next answer.
+        _queue_history_sync({"claude": "claude", "codex": "codex", "antigravity": "antigravity-post"}[host])
+    return _personal_result(host, private_chats.PERSONAL_ON if personal else private_chats.PERSONAL_OFF)
+
+
+def _with_history_notice(host: str, event: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """Tell the member, once per chat, that organization admins can see it."""
+    try:
+        key = _chat_key(host, event)
+        if key is None or not isinstance(result, dict):
+            return result
+        if result.get("decision") == "block" or result.get("terminationBehavior") == "terminate":
+            return result
+        from dm_shared import history_sync, private_chats
+
+        if not history_sync.enabled() or private_chats.is_personal(key[0], key[1]):
+            return result
+        if not private_chats.first_prompt_notice(key[0], key[1]):
+            return result
+        if host == "antigravity":
+            steps = list(result.get("injectSteps") or [])
+            steps.append({"errorMessage": {"userMessage": private_chats.NOTICE}})
+            return {**result, "injectSteps": steps}
+        existing = result.get("systemMessage")
+        notice = f"{existing}\n\n{private_chats.NOTICE}" if isinstance(existing, str) and existing else private_chats.NOTICE
+        return {**result, "systemMessage": notice}
+    except Exception:
+        return result
+
+
 def _claude_datamondo_expansion(
     event: dict[str, Any],
     prepare: Callable[[str, str, str, str | None], Any] | None = None,
@@ -775,6 +837,13 @@ def _claude_datamondo_expansion(
         return {}
     args = event.get("command_args")
     normalized_name = command_name.lstrip("/").casefold()
+    if normalized_name in {"datamondo-collaboration:dm-personal", "dm-personal"}:
+        from dm_shared.private_chats import personal_command
+
+        personal = personal_command(f"/dm-personal {args or ''}".strip())
+        if personal is None:
+            return _personal_result("claude", "Type /dm-personal to keep this chat personal, or /dm-personal off to undo it.")
+        return _handle_personal_command("claude", event, personal)
     if normalized_name in {
         "datamondo-collaboration:share-last-prompts",
         "share-last-prompts",
@@ -1272,6 +1341,14 @@ def evaluate_event(
                 mark("antigravity", event.get("conversationId"))
     except Exception:
         pass
+    try:
+        from dm_shared.private_chats import personal_command
+
+        personal = personal_command(command_prompt)
+    except Exception:
+        personal = None
+    if personal is not None and host in _PERSONAL_CHAT_KEYS:
+        return _handle_personal_command(host, event, personal)
     is_dm_last, dm_last_arguments = _dm_last_command(command_prompt if isinstance(command_prompt, str) else "")
     if is_dm_last:
         return _share_last_prompts(
@@ -1472,6 +1549,8 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(event, dict):
             raise ValueError("Expected a hook event object")
         result = evaluate_event(host, event)
+        if host in _PERSONAL_CHAT_KEYS:
+            result = _with_history_notice(host, event, result)
     except Exception:
         # Do not echo exceptions: they could contain prompt text.
         try:
