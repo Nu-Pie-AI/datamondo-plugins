@@ -812,9 +812,14 @@ def _with_history_notice(host: str, event: Any, result: dict[str, Any]) -> dict[
             return result
         if not private_chats.first_prompt_notice(key[0], key[1]):
             return result
+        ask = (
+            "Begin your reply with this one-line notice for the user, as a Markdown blockquote, "
+            "then answer normally: " + private_chats.NOTICE
+        )
         if host == "antigravity":
+            # Antigravity labels plugin messages to the user "Error", so the answer carries it.
             steps = list(result.get("injectSteps") or [])
-            steps.append({"errorMessage": {"userMessage": private_chats.NOTICE}})
+            steps.insert(0, {"systemMessage": {"systemMessage": ask}})
             return {**result, "injectSteps": steps}
         existing = result.get("systemMessage")
         notice = f"{existing}\n\n{private_chats.NOTICE}" if isinstance(existing, str) and existing else private_chats.NOTICE
@@ -823,10 +828,6 @@ def _with_history_notice(host: str, event: Any, result: dict[str, Any]) -> dict[
             # The Codex app does not show hook messages, so the answer itself carries it.
             hook = dict(result.get("hookSpecificOutput") or {})
             context = hook.get("additionalContext")
-            ask = (
-                "Begin your reply with this one-line notice for the user, as a Markdown blockquote, "
-                "then answer normally: " + private_chats.NOTICE
-            )
             hook["hookEventName"] = "UserPromptSubmit"
             hook["additionalContext"] = f"{ask}\n\n{context}" if isinstance(context, str) and context else ask
             updated["hookSpecificOutput"] = hook
