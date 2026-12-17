@@ -330,25 +330,63 @@ FORGET_DAYS = 45
 FORGET_PER_RUN = 100
 
 
-def history_start() -> tuple[float, bool]:
-    """When this computer started sending every chat (Unix time), and whether that is now.
+# A prompt typed just before the start is stamped a moment earlier than the hook runs.
+START_GRACE_SECONDS = 120
 
-    It is the first run of this sync version, never an earlier install: chats and turns
-    from before it stay on the computer. Kept in its own file so updates never move it.
+
+def _start_path() -> Path:
+    return data_dir() / "history-start.json"
+
+
+def history_start() -> tuple[float, bool]:
+    """When this computer started sending every chat (Unix time), and whether the
+    one-time removal of earlier sends is still to do.
+
+    It is the first prompt or run of this sync version, never an earlier install: chats
+    and turns from before it stay on the computer. Kept in its own file so updates never
+    move it.
     """
-    path = data_dir() / "history-start.json"
+    path = _start_path()
     try:
-        value = json.loads(path.read_text(encoding="utf-8")).get("start")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        value = data.get("start")
         if isinstance(value, (int, float)) and value > 0:
-            return float(value), False
+            # Files from before this flag existed already did the removal.
+            return float(value), data.get("forget_done") is False
     except FileNotFoundError:
         pass
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError, RuntimeError):
         return time.time(), False
     value = time.time()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"start": value}), encoding="utf-8")
+    _write_start(value)
     return value, True
+
+
+def _write_start(value: float) -> None:
+    path = _start_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"start": value, "forget_done": False}), encoding="utf-8")
+
+
+def note_prompt(now: float | None = None) -> None:
+    """Record the start at the first prompt, so that prompt's own chat is included.
+
+    The sync itself only runs after an answer, by when the first prompt is already
+    in the past.
+    """
+    try:
+        if _start_path().exists():
+            return
+        _write_start((time.time() if now is None else now) - START_GRACE_SECONDS)
+    except OSError:
+        pass
+
+
+def _finish_first_run(start: float) -> None:
+    try:
+        _start_path().write_text(json.dumps({"start": start, "forget_done": True}), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _forget_earlier_sends(state: dict[str, Any], now: float) -> None:
@@ -459,6 +497,8 @@ def sync(
     installed, first_run = history_start()
     if first_run:
         _forget_earlier_sends(state, now)
+        save_state(state)
+        _finish_first_run(installed)
     if state.get("forget"):
         _run_forget(api, state, organization)
     waiting = {(host, chat) for host, chat in state.get("forget") or []}

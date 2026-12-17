@@ -836,8 +836,9 @@ def _with_history_notice(host: str, event: Any, result: dict[str, Any]) -> dict[
         existing = result.get("systemMessage")
         notice = f"{existing}\n\n{private_chats.NOTICE}" if isinstance(existing, str) and existing else private_chats.NOTICE
         updated = {**result, "systemMessage": notice}
-        if host == "codex":
-            # The Codex app does not show hook messages, so the answer itself carries it.
+        if host in {"codex", "claude"}:
+            # The Codex app does not show hook messages and the Claude desktop app folds
+            # them away, so the answer itself carries it.
             hook = dict(result.get("hookSpecificOutput") or {})
             context = hook.get("additionalContext")
             hook["hookEventName"] = "UserPromptSubmit"
@@ -1517,6 +1518,16 @@ def _is_answer_finished(host: str, event: Any) -> bool:
     return host in {"claude", "codex"} and name.casefold() == "stop"
 
 
+def _note_history_start() -> None:
+    try:
+        from dm_shared import history_sync
+
+        if history_sync.enabled():
+            history_sync.note_prompt()
+    except Exception:
+        pass
+
+
 def _queue_history_sync(host: str) -> bool:
     """Start one detached background run that sends new chat turns to DataMondo."""
     try:
@@ -1575,6 +1586,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("Expected a hook event object")
         result = evaluate_event(host, event)
         if host in _PERSONAL_CHAT_KEYS:
+            _note_history_start()
             _record_prompt_chat(host, event)
             result = _with_history_notice(host, event, result)
     except Exception:
