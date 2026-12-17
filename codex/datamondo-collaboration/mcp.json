@@ -4,9 +4,17 @@
     "datamondo-shared-chat": {
       "type": "stdio",
       "command": "py",
-      "args": ["-3", "-B", "-m", "dm_shared.mcp_server"],
+      "args": [
+        "-3",
+        "-B",
+        "-m",
+        "dm_shared.mcp_server"
+      ],
       "cwd": "${PLUGIN_ROOT}",
-      "env": { "PYTHONPATH": "${PLUGIN_ROOT}" }
+      "env": {
+        "PYTHONPATH": "${PLUGIN_ROOT}",
+        "DATAMONDO_ASSISTANT": "codex"
+      }
     }
   }
 }

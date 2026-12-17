@@ -19,6 +19,8 @@ from .selection import data_dir
 
 _PERSONAL_FILE = "personal-chats.json"
 _NOTICE_FILE = "history-notice-chats.json"
+_LAST_FILE = "last-prompt-chats.json"
+_LAST_PROMPT_SECONDS = 15 * 60
 _HOSTS = {"claude-code", "codex", "antigravity"}
 _MAX_PER_HOST = 5000
 _CHAT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -31,7 +33,7 @@ _COMMAND = re.compile(
 
 NOTICE = (
     "DataMondo: your organization admins can see this chat (your prompts and the "
-    "answers, with secrets removed). To keep this chat personal, type /dm-personal."
+    "answers, with secrets removed). To keep this chat personal, type /dm-personal or ask to make it personal."
 )
 PERSONAL_ON = (
     "This chat is now personal. DataMondo will not send it, and anything already sent "
@@ -131,3 +133,27 @@ def first_prompt_notice(host: str, chat_id: Any) -> bool:
     except Exception:
         return False
     return True
+
+
+def record_prompt(host: str, chat_id: Any) -> None:
+    """Remember which chat of this assistant sent the latest prompt (id and time only)."""
+    if not _valid(host, chat_id):
+        return
+    value = _read(_LAST_FILE)
+    value[host] = {chat_id: time.time()}
+    try:
+        _write(_LAST_FILE, value)
+    except Exception:
+        pass
+
+
+def mark_current(host: str, personal: bool = True) -> str:
+    """Mark the chat that sent this assistant's latest prompt; used by the DataMondo tool."""
+    if host not in _HOSTS:
+        return "DataMondo could not tell which assistant this is. Type /dm-personal in the chat instead."
+    latest = sorted(_read(_LAST_FILE).get(host, {}).items(), key=lambda item: item[1])
+    if not latest or time.time() - latest[-1][1] > _LAST_PROMPT_SECONDS:
+        return "DataMondo could not find this chat. Type /dm-personal in the chat instead."
+    if not set_personal(host, latest[-1][0], personal):
+        return "DataMondo could not mark this chat. Type /dm-personal in the chat instead."
+    return PERSONAL_ON if personal else PERSONAL_OFF

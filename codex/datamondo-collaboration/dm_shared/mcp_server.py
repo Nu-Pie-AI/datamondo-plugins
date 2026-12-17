@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import re
 import time
 from collections.abc import Callable
@@ -158,6 +160,13 @@ def main() -> None:
     def download_shared_file(file_name: str, message_id: str = "", save_folder: str = "") -> str:
         """Download a file or image a teammate shared in the selected chat to this computer, when the user asks or says yes after you offered (for example "download the report Ali sent"). Pass the file name as shown in the chat, the message_id from read_shared_chat when known, and an absolute save_folder only if the user named one (default: the DataMondo folder in Downloads). The file is saved, never opened or run; tell the user where it was saved. Read its contents only if the user asks."""
         return download_reviewed(file_name, message_id, save_folder)
+
+    @server.tool()
+    def make_chat_personal(personal: bool = True) -> str:
+        """Mark the current chat personal when the user asks in plain words, for example "make this chat personal", "keep this chat private", "don't share this chat with admins" or "stop recording this chat"; pass personal=False when they ask to share it with admins again. A personal chat is no longer sent to DataMondo, and what was already sent from it is removed. Call it only when the user asked, then tell them the result as returned."""
+        from .private_chats import mark_current
+
+        return mark_current(os.environ.get("DATAMONDO_ASSISTANT", ""), personal)
 
     server.run(transport="stdio")
 

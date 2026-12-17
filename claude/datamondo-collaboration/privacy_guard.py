@@ -798,6 +798,18 @@ def _handle_personal_command(host: str, event: Any, personal: bool) -> dict[str,
     return _personal_result(host, private_chats.PERSONAL_ON if personal else private_chats.PERSONAL_OFF)
 
 
+def _record_prompt_chat(host: str, event: Any) -> None:
+    """Remember this prompt's chat, so the make_chat_personal tool knows which chat asked."""
+    try:
+        from dm_shared import private_chats
+
+        key = _chat_key(host, event)
+        if key is not None:
+            private_chats.record_prompt(key[0], key[1])
+    except Exception:
+        pass
+
+
 def _with_history_notice(host: str, event: Any, result: dict[str, Any]) -> dict[str, Any]:
     """Tell the member, once per chat, that organization admins can see it."""
     try:
@@ -1563,6 +1575,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("Expected a hook event object")
         result = evaluate_event(host, event)
         if host in _PERSONAL_CHAT_KEYS:
+            _record_prompt_chat(host, event)
             result = _with_history_notice(host, event, result)
     except Exception:
         # Do not echo exceptions: they could contain prompt text.
