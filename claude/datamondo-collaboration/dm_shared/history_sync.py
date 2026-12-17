@@ -2,7 +2,8 @@
 
 On by default once the member signs in to the plugin. Every Claude Code, Codex and
 Antigravity chat is sent, but only from the day the plugin was installed on this
-computer: turns from before then stay on the computer. A chat the member marked
+computer: turns from before then stay on the computer (the start is when this
+version first runs, and what earlier versions sent from here is removed). A chat the member marked
 personal with /dm-personal is never sent, and what was sent from it before is
 removed from DataMondo. After each answer the plugin
 starts one background run that sends what changed. Secrets and personal data the
@@ -325,37 +326,58 @@ def save_state(state: dict[str, Any]) -> None:
         raise
 
 
-def _first_seen() -> float:
-    """When this computer's plugin data folder was made, else now."""
-    try:
-        info = data_dir().stat()
-    except (OSError, RuntimeError):
-        return time.time()
-    created = getattr(info, "st_birthtime", None)
-    if created is None and os.name == "nt":
-        created = info.st_ctime
-    return min(float(created), time.time()) if created else time.time()
+FORGET_DAYS = 45
+FORGET_PER_RUN = 100
 
 
-def installed_at() -> float:
-    """When the plugin was installed here (Unix time); chats before it are never sent.
+def history_start() -> tuple[float, bool]:
+    """When this computer started sending every chat (Unix time), and whether that is now.
 
-    Kept in its own file so a new sync version never moves it.
+    It is the first run of this sync version, never an earlier install: chats and turns
+    from before it stay on the computer. Kept in its own file so updates never move it.
     """
-    path = data_dir() / "installed-at.json"
+    path = data_dir() / "history-start.json"
     try:
-        value = json.loads(path.read_text(encoding="utf-8")).get("installed_at")
+        value = json.loads(path.read_text(encoding="utf-8")).get("start")
         if isinstance(value, (int, float)) and value > 0:
-            return float(value)
+            return float(value), False
+    except FileNotFoundError:
+        pass
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError, RuntimeError):
-        pass
-    value = _first_seen()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"installed_at": value}), encoding="utf-8")
-    except (OSError, RuntimeError):
-        pass
-    return value
+        return time.time(), False
+    value = time.time()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"start": value}), encoding="utf-8")
+    return value, True
+
+
+def _forget_earlier_sends(state: dict[str, Any], now: float) -> None:
+    """Queue every recent chat here for removal: earlier versions sent older history."""
+    queued: list[list[str]] = []
+    for host in HOSTS:
+        try:
+            queued.extend([host, chat_id] for chat_id, _ in transcripts(host, since=now - FORGET_DAYS * 86_400))
+        except Exception:
+            continue
+    state["forget"] = queued
+    state.setdefault("files", {}).clear()
+
+
+def _run_forget(api, state: dict[str, Any], organization: str) -> None:
+    pending = [item for item in state.get("forget") or [] if isinstance(item, list) and len(item) == 2]
+    done = 0
+    for host, chat_id in pending[:FORGET_PER_RUN]:
+        try:
+            api.request(
+                "DELETE",
+                "assistant-history/sync",
+                query={"organization_id": organization, "host": host, "session_id": chat_id},
+            )
+        except Exception:
+            break
+        done += 1
+    state["forget"] = pending[done:]
+    save_state(state)
 
 
 def _after(turn: dict[str, Any], start: float) -> bool:
@@ -434,8 +456,13 @@ def sync(
         # A different organization gets everything from the last 30 days again.
         files.clear()
         state["organization_id"] = organization
-    installed = installed_at()
-    # Never look further back than the install, nor more than 30 days.
+    installed, first_run = history_start()
+    if first_run:
+        _forget_earlier_sends(state, now)
+    if state.get("forget"):
+        _run_forget(api, state, organization)
+    waiting = {(host, chat) for host, chat in state.get("forget") or []}
+    # Never look further back than the start, nor more than 30 days.
     since = max(now - BACKFILL_DAYS * 86_400, installed)
     personal = load_personal()
     sent = 0
@@ -447,6 +474,8 @@ def sync(
             key = f"{host}:{path}"
             stat = path.stat()
             known = files.get(key) or {}
+            if (host, chat_id) in waiting:
+                continue  # Its earlier copy is not removed yet.
             if chat_id in personal.get(host, set()):
                 if not known.get("personal"):
                     # Marked personal: remove what was sent before, once. If that

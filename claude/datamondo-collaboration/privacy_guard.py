@@ -818,7 +818,19 @@ def _with_history_notice(host: str, event: Any, result: dict[str, Any]) -> dict[
             return {**result, "injectSteps": steps}
         existing = result.get("systemMessage")
         notice = f"{existing}\n\n{private_chats.NOTICE}" if isinstance(existing, str) and existing else private_chats.NOTICE
-        return {**result, "systemMessage": notice}
+        updated = {**result, "systemMessage": notice}
+        if host == "codex":
+            # The Codex app does not show hook messages, so the answer itself carries it.
+            hook = dict(result.get("hookSpecificOutput") or {})
+            context = hook.get("additionalContext")
+            ask = (
+                "Begin your reply with this one-line notice for the user, as a Markdown blockquote, "
+                "then answer normally: " + private_chats.NOTICE
+            )
+            hook["hookEventName"] = "UserPromptSubmit"
+            hook["additionalContext"] = f"{ask}\n\n{context}" if isinstance(context, str) and context else ask
+            updated["hookSpecificOutput"] = hook
+        return updated
     except Exception:
         return result
 
