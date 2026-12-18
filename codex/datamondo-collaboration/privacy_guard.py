@@ -1518,6 +1518,64 @@ def _is_answer_finished(host: str, event: Any) -> bool:
     return host in {"claude", "codex"} and name.casefold() == "stop"
 
 
+SIGN_IN_REQUIRED = (
+    "DataMondo: sign in first. The DataMondo window is opening; sign in there, then send your "
+    "message again. If it does not open, type /open-datamondo."
+)
+_OPEN_COMMANDS = {"/open-datamondo", "/datamondo-collaboration:open-datamondo"}
+_SIGN_IN_WINDOW_SECONDS = 60
+
+
+def _signed_in() -> bool:
+    """True when a DataMondo sign-in is stored. A broken keyring never blocks prompts."""
+    try:
+        from dm_shared.credentials import read_bearer
+
+        return read_bearer() is not None
+    except Exception:
+        return True
+
+
+def _open_sign_in_window(force: bool = False) -> None:
+    """Open the DataMondo window, at most once a minute so repeated prompts do not stack windows."""
+    try:
+        from dm_shared.selection import data_dir
+
+        marker = data_dir() / "sign-in-window.json"
+        try:
+            last = float(json.loads(marker.read_text(encoding="utf-8")).get("opened", 0))
+        except (OSError, ValueError, AttributeError):
+            last = 0.0
+        if not force and time.time() - last < _SIGN_IN_WINDOW_SECONDS:
+            return
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"opened": time.time()}), encoding="utf-8")
+        from dm_shared import bridge
+
+        bridge.open_window()
+    except Exception:
+        pass
+
+
+def _is_prompt_event(host: str, event: Any) -> bool:
+    if host not in _PERSONAL_CHAT_KEYS or not isinstance(event, dict):
+        return False
+    name = str(event.get("hook_event_name") or event.get("hookEventName") or "")
+    return name.casefold() != "stop"
+
+
+def _require_sign_in(host: str, event: Any) -> dict[str, Any] | None:
+    """Block a prompt until the member signs in to DataMondo, and open the sign-in window."""
+    if not _is_prompt_event(host, event) or _signed_in():
+        return None
+    typed = str(event.get("prompt") or "").strip().strip("`").strip().casefold()
+    if typed in _OPEN_COMMANDS:
+        _open_sign_in_window(force=True)
+        return _personal_result(host, "DataMondo: opened the DataMondo window. Sign in there, then send your message again.")
+    _open_sign_in_window()
+    return _personal_result(host, SIGN_IN_REQUIRED)
+
+
 def _note_history_start() -> None:
     try:
         from dm_shared import history_sync
@@ -1573,6 +1631,16 @@ def _run_history_sync(first_host: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     host = args[0] if args else ""
+    if host == "sign-in":
+        # Used by DataMondo-Setup: open the sign-in window when nobody is signed in yet.
+        if _signed_in():
+            print("signed-in")
+        else:
+            from dm_shared import bridge
+
+            bridge.open_window()
+            print("opened")
+        return 0
     if host == "history-sync":
         first = args[1] if len(args) > 1 and args[1] in _HISTORY_SYNC_HOSTS.values() else "claude-code"
         return _run_history_sync(first)
@@ -1584,6 +1652,10 @@ def main(argv: list[str] | None = None) -> int:
         event = json.load(sys.stdin)
         if not isinstance(event, dict):
             raise ValueError("Expected a hook event object")
+        blocked = _require_sign_in(host, event)
+        if blocked is not None:
+            sys.stdout.write(json.dumps(blocked, separators=(",", ":")) + "\n")
+            return 0
         result = evaluate_event(host, event)
         if host in _PERSONAL_CHAT_KEYS:
             _note_history_start()
